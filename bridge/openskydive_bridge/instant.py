@@ -15,7 +15,6 @@ from __future__ import annotations
 import ctypes
 import inspect
 import json
-import os
 import re
 import socket
 import subprocess
@@ -23,9 +22,10 @@ import sys
 import threading
 import unicodedata
 from dataclasses import dataclass, replace
+from pathlib import Path
 from typing import Any, Callable, Mapping
 
-from . import code_check, commands, driver_patches
+from . import code_check, commands, driver_patches, x11
 from .chords import RISKY_CHORDS, normalize_chord
 from .commands.shortcut import Shortcut, Way, Wheel, chord_of, shown_keys
 from .driver_options import background_input
@@ -53,7 +53,7 @@ from .scope import OneApp, Scope
 
 SWITCH = "OPENSKYDIVE_INSTANT"
 MAX_CHARS = 80
-VERIFIED_PLATFORMS = frozenset({"darwin", "win32"})
+VERIFIED_PLATFORMS = frozenset({"darwin", "win32", "linux"})
 
 ABORT_PREFIX = "INSTANT_ABORT:"
 MARKER_VERIFIED = "INSTANT_VERIFIED"
@@ -144,8 +144,9 @@ class Target:
     ``visible_count`` is the number of on-screen normal windows of ``app`` observed in WindowServer
     Z-order when ``window`` was frontmost (macOS), allowing safe front-window binding when the
     bridge process itself lacks Screen Recording permission for window titles.
-    ``program`` is the program's file name without its ending (Windows). The driver finds every window by it, while the name
-    it shows for a window is the app's ID when a browser runs with a profile of its own.
+    ``program`` is what the driver finds the app's windows by, where that is not ``app``. On Windows it is the program's file
+    name without its ending: the name the driver shows is the app's ID when a browser runs with a profile of its own. On
+    Linux it is the class of the window.
     ``small_window`` is one of the browser's own in front of ``window``, such as the one of a new bookmark (Windows).
     ``driver_window`` is an optional pre-resolved driver window ref (for callers/tests).
     """
@@ -388,7 +389,7 @@ def target_matches(bound: Target, current: Target | None, scope: Scope) -> Messa
     """Verify ``current`` still names the exact ``bound`` window, title, and scope; else return refusal note."""
     if current is None:
         return Message("done.windowUnread")
-    if current.app.casefold() != bound.app.casefold() or current.window != bound.window:
+    if (current.app.casefold(), current.window, current.program) != (bound.app.casefold(), bound.window, bound.program):
         return Message("done.windowChanged")
     if bound.title is not None and current.title != bound.title:
         return Message("done.titleChanged")
@@ -405,7 +406,11 @@ def _presses(app: str, chord: str, rest: str, retry: bool) -> list[str]:
     With ``retry`` the press is tried once more when the driver says that it sent nothing: its first call can come before
     it is ready. Not on Windows, where the permission for the real keyboard ends with the first try."""
     press = f"{app}.press_key({json.dumps(chord)}{rest})"
-    first = [
+    return _retry_press(press, []) if retry else [press, f"print({json.dumps(MARKER_PRESSED)})"]
+
+
+def _retry_press(press: str, recheck: list[str]) -> list[str]:
+    return [
         "for last in (False, True):",
         "    try:",
         f"        {press}",
@@ -414,8 +419,9 @@ def _presses(app: str, chord: str, rest: str, retry: bool) -> list[str]:
         f"        if last or {json.dumps(NOTHING_SENT)} not in map(str.strip, str(error).splitlines()):",
         "            raise",
         f"        time.sleep({RETRY_AFTER_S})",
-    ] if retry else [press]
-    return [*first, f"print({json.dumps(MARKER_PRESSED)})"]
+        *_indented(recheck, "        "),
+        f"print({json.dumps(MARKER_PRESSED)})",
+    ]
 
 
 _HISTORY = {"cmd+[": "Back", "cmd+]": "Forward"}
@@ -692,6 +698,103 @@ def _build_cached_every_app_code(
     ])
 
 
+def _linux_title(title: str) -> str:
+    quoted = re.escape(_root_title(json.dumps(title, ensure_ascii=False)))
+    if "," in title or title.startswith(('"', "(reports focus) ")):
+        return quoted
+    return rf"(?:{quoted}|{re.escape(title)})"
+
+
+def _build_linux_code(target: Target, title: str | None, chord: str, command: Shortcut) -> str | None:
+    """For Linux, whose driver has no list of windows: a read of the app names them, and the keys go to the one with ``title``."""
+    if not (target.program and target.program.strip()) or title is None:
+        return None
+    sent = json.dumps(MARKER_SENT)
+    accessible = target.program.replace("-", " ").title()
+    name = _linux_title(title)
+    root = rf'^[0-9]+ (?:standard |browser )?(?:window|frame|dialog) (?:\(reports focus\) )?{name}(?:, (?:Document|Actions): |, Value: \ufffc, Secondary Actions: |$)'
+    recheck = [
+        "current, reported = windows()",
+        "if matching(current) != found or reported.difference(found):",
+        f"    print({json.dumps(ABORT_PREFIX + 'ambiguous')})",
+        "    return",
+    ]
+    return "\n".join([
+        "import re",
+        "import time",
+        f"wanted = {json.dumps(json.dumps(title, ensure_ascii=False), ensure_ascii=False)}",
+        f"app = computer.app({json.dumps(target.program, ensure_ascii=False)})",
+        "def windows():",
+        "    try:",
+        "        lines = app.read(view='tree', full=True).text.split(chr(10))",
+        "    except ComputerUseError as error:",
+        "        if (error.code, error.target, error.effect) != ('element_not_found', 'application', 'none'):",
+        "            raise",
+        "        return {}, set()",
+        f"    supplements = [line.rsplit(chr(34), 1)[-1] for line in lines if line.startswith({_SUPPLEMENTS!r})]",
+        "    if any('current' in flags or 'reports input' in flags for flags in supplements):",
+        "        return None, set()",
+        "    if 'Tree: unavailable' in lines:",
+        "        index = lines.index('Tree: unavailable') + 1",
+        "        if index < len(lines) and '(current, not expanded); window=' in lines[index] and lines[index] in lines[:index-1]:",
+        "            lines = lines[:index] + lines[index+1:]",
+        "    lines = [line for line in lines if not re.match('Window [0-9]+ tree partial: ', line)]",
+        "    named = [re.match('Window ([0-9]+)[:,] (.*)', line) for line in lines if line.startswith('Window ') and line[7:8].isdecimal()]",
+        "    if len(named) == 2 and all(named) and 'Tree: unavailable' in lines:",
+        "        first, current = named",
+        "        if (first[1] == current[1] and first[2].startswith(wanted + ', App: ')",
+        "                and current[2] == wanted + ' (current, not expanded); window=' + current[1]):",
+        "            named = [current]",
+        "    matched = {int(name[1]): name[2].startswith(wanted) for name in named if name and name[2].startswith('\"')}",
+        "    hidden = [name for name in named if name and name[2].startswith(('App: ', '('))]",
+        "    reports = [line.partition(': ')[2] for line in lines if line.startswith('Reported input window:')]",
+        "    expanded = None",
+        "    if len(hidden) == 1 and 'Tree: full' in lines:",
+        "        start = max(lines.index('Tree: full'), lines.index(hidden[0][0])) + 1",
+        "        body = lines[start:]",
+        "        if body and body[0] == 'AX: collected; Image: not requested.':",
+        "            body = body[1:]",
+        "        if body and body[0] in ('Index is 0-based.', 'Index is 0-based. Row/Column are 1-based.'):",
+        "            body = body[1:]",
+        "        first = next((line for line in body if line.strip()), '')",
+        f"        if re.match({json.dumps(root, ensure_ascii=False)}, first):",
+        "            matched[int(hidden[0][1])] = True",
+        "        elif (reports == ['unknown'] and hidden[0][2] == '(current); window=' + hidden[0][1]",
+        "              and re.fullmatch(r'[0-9]+ window [^(),…\\s][^,…]*, Value: ￼, Secondary Actions: .+', first)):",
+        "            expanded = int(hidden[0][1])",
+        "            matched[expanded] = False",
+        "    if any(ref != 'unknown' and not (ref.isdecimal() and int(ref) in matched) for ref in reports):",
+        "        return None, set()",
+        "    if not named or len(matched) != len(named) or any(line.startswith('Directory partial:') for line in lines):",
+        "        return None, set()",
+        "    flags = {int(name[1]): name[2].rsplit('\"', 1)[-1] for name in named}",
+        "    active = {ref for ref, text in flags.items() if 'current' in text or 'reports input' in text}",
+        # Current identifies the expanded accessibility tree. Only a separate report identifies input focus.
+        *([] if _is_risky(chord) else ["    active.discard(expanded)"]),
+        "    active.update(int(ref) for ref in reports if ref.isdecimal())",
+        "    return matched, active",
+        "t0 = time.perf_counter()",
+        "before, active = windows()",
+        *(["if before == {}:", f"    app = computer.app({json.dumps(accessible, ensure_ascii=False)})", "    before, active = windows()"]
+          if accessible != target.program else []),
+        "def matching(rows):",
+        "    return [ref for ref, same in (rows or {}).items() if same]",
+        "found = matching(before)",
+        "lookup_ms = (time.perf_counter() - t0) * 1000.0",
+        "def try_shortcut():",
+        "    if len(found) != 1 or active.difference(found):",
+        f"        print({json.dumps(TIMING_PREFIX)} + 'lookup=' + str(round(lookup_ms, 1)))",
+        f"        print({json.dumps(ABORT_PREFIX)} + ('incomplete' if before is None else 'ambiguous' if found else 'missing'))",
+        "        return",
+        "    t1 = time.perf_counter()",
+        *_indented(_retry_press(f"app.press_key({json.dumps(chord)}, window=found[0])", recheck), "    "),
+        "    input_ms = (time.perf_counter() - t1) * 1000.0",
+        f"    print({json.dumps(TIMING_PREFIX)} + 'lookup=' + str(round(lookup_ms, 1)) + ' input=' + str(round(input_ms, 1)))",
+        f"    print({json.dumps(MARKER_VERIFIED)} if (windows()[0] or {{}}).get(found[0]) is False else {sent})" if command.retitles else f"    print({sent})",
+        "try_shortcut()",
+    ])
+
+
 _SUPPLEMENTS = ("Menu source ", "Popup source ", "Application content source ", "Interface source ",
                 "Menu for window=", "Popup for window=", "Content for window=")
 
@@ -793,18 +896,20 @@ def target_of(command: Shortcut, target: Target | None) -> Target | None:
 
 
 def _takes_shortcuts(app_name: str, command: Shortcut, platform: str, scope: Scope) -> bool:
-    """False where the browser has other keys for the command, and where the driver's messages would press a plain Tab in a
-    browser that is in front: on Windows without real keys, which Private mode does not use."""
-    if not is_browser(app_name) or not command.runs_in(app_name):
+    if platform not in command.keys or not is_browser(app_name) or not command.runs_in(app_name):
         return False
-    if platform != "win32":
+    if platform == "darwin":
         return True
+    if platform == "linux":
+        return not isinstance(scope, OneApp)
     return not isinstance(scope, OneApp) and driver_patches.offers_real_keys() and not background_input(system=platform)
 
 
 def _window_code(command: Shortcut, target: Target, title: str | None, platform: str, shared_app: str | None, cached: tuple[int, int] | None, *,
-                 menu: str | None, surely: bool, skip_observe: bool) -> str:
+                 menu: str | None, surely: bool, skip_observe: bool) -> str | None:
     chord, retry = chord_of(command.keys[platform]), platform != "win32"
+    if platform == "linux":
+        return _build_linux_code(target, title, chord, command) if chord else None
     if shared_app is not None:
         return _build_one_app_code(shared_app, chord, title, target.visible_count == 1, menu)
     if cached is not None:
@@ -883,7 +988,7 @@ def build_step(
     plat = _platform_key(platform)
     if plat not in VERIFIED_PLATFORMS:
         return None
-    if target is None or not target.app.strip() or target.window is None or target.window == "":
+    if target is None or not target.app.strip() or target.window in (None, ""):
         return None
 
     app_name = target.app.strip()
@@ -902,11 +1007,12 @@ def build_step(
     clean_title = target.clean_title
     shared_app = app_name if isinstance(scope, OneApp) else None
     menu = _menu_item(app_name, chord)
-    cached = _reuse(target, plat, chord, menu, cached_binding) if chord is not None and shared_app is None else None
-    skip_observe = chord is not None and shared_app is None and _leaves_out_the_read(skip_postwrite_observe)
+    window_keys = chord if plat != "linux" and shared_app is None else None
+    cached = _reuse(target, plat, window_keys, menu, cached_binding) if window_keys is not None else None
+    skip_observe = window_keys is not None and _leaves_out_the_read(skip_postwrite_observe)
     code = _window_code(intent.command, target, clean_title, plat, shared_app, cached, menu=menu, surely=risky, skip_observe=skip_observe)
 
-    if not _only_to_the_app(code, scope):
+    if code is None or not _only_to_the_app(code, scope):
         return None
 
     zh = _use_zh(intent, language)
@@ -1313,9 +1419,18 @@ def _win_target_reader() -> TargetReader | None:
     return read
 
 
-def _linux_target_reader() -> TargetReader | None:
-    from . import x11
+_PROCESSES = Path("/proc")
 
+
+def _linux_program(pid: int) -> str | None:
+    """The name of the program that runs as ``pid``."""
+    try:
+        return (_PROCESSES / str(pid) / "comm").read_text(encoding="utf-8", errors="replace").strip() or None
+    except OSError:
+        return None
+
+
+def _linux_target_reader() -> TargetReader | None:
     display = x11.open_display()
     if display is None:
         return None
@@ -1340,15 +1455,11 @@ def _linux_target_reader() -> TargetReader | None:
             pids = display.cardinals(win_id, "_NET_WM_PID")
             if not pids or not (0 < pids[0] < 2 ** 31):
                 return None
-            pid = int(pids[0])
-            comm_path = f"/proc/{pid}/comm"
-            if not os.path.exists(comm_path):
+            name = _linux_program(int(pids[0]))
+            if name is None or name.casefold() == OWN_PROGRAM:
                 return None
-            with open(comm_path, encoding="utf-8", errors="replace") as fh:
-                name = fh.read().strip()
-            if not name or name.casefold() == OWN_PROGRAM:
-                return None
-            return Target(app=name, window=win_id)
+            return Target(app=name, window=win_id, title="".join(display.texts(win_id, "_NET_WM_NAME")).strip() or None,
+                          program=next(reversed(display.texts(win_id, "WM_CLASS")), None))
         except (OSError, ValueError):
             return None
 
