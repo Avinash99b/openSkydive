@@ -65,6 +65,7 @@ Each patch's note says what it does in full. In short:
   so a model need not guess a sleep while a page loads. Only the read it returns is shown to the model. The search it
   just typed does not count as a result (unless `until_text` is all of it), though the window title, the tab, the
   address and the search box all show it.
+  A number of four or more digits is found with or without the separators of its thousands (39483 and 39,483).
 - `0020-say-why-the-keyboard-cannot-type-a-text-on-linux.patch`: on Linux, text that cannot be typed with the keyboard
   layout is refused with that reason and a pointer to `paste(text)`, not with "No confirmed route".
 - `0021-find-and-place-the-controls-of-gtk4-windows.patch`: on Linux with X11, the controls of a GTK4 window are found
@@ -192,6 +193,9 @@ Each patch's note says what it does in full. In short:
   the Linux driver commit.
 - `0073-wait-for-a-paste-from-an-empty-clipboard-on-windows.patch` gives a browser time to read a Windows
   paste when the clipboard started empty. A newer copy ends the wait.
+- `0074-find-an-app-by-its-name-in-another-language-on-windows.patch`: a Chinese Windows shows Calculator under its Chinese
+  name only. An app is also found by the name that its own files give it in another language. The driver has no list of names.
+  Not for the Linux driver commit.
 - `0075-bring-a-window-forward-without-a-key-on-windows.patch`: brings a window to the front without a key event, which
   a host took for the person's own and paused. When Windows refuses, a short process of the driver makes
   the call. The fallback that pressed Escape on a hidden window in front is gone. Not for the
