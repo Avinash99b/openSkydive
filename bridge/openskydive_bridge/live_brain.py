@@ -65,6 +65,7 @@ from .model_config import MODEL_VARIABLE
 from .openjiuwen_shapes import AgentFailed
 from .read_ahead import ahead, aside, on_a_thread, read_ahead
 from .restart import NO_UNIQUE_MATCH, NOT_ALL_SEARCHED, NOT_FOUND
+from .typed_text import LINES, NOT_CONFIRMED, NOT_SELECTED, can_paste_over, entering, may_paste, pastes_slowly, quote as _quote
 from .voice_numbers import in_digits
 from .voice_proxy import proxy_for
 
@@ -100,6 +101,7 @@ CUT_REST = "[{left} more characters are not shown.]"
 _APP = {"type": "integer", "description": "The app's number from apps."}
 _DOUBLE = {"type": "boolean", "description": "A double-click (select a word, open an item); two single clicks are "
                                               "not one."}
+_RIGHT = {"type": "boolean", "description": "A right click, which opens the context menu of what is clicked."}
 _TITLE = {"type": "string", "description": "A short imperative title of this step, in the request's language."}
 _AT = {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2,
        "description": "[x, y] on a 0-1000 grid across the latest picture of this app (x from the left edge, y "
@@ -125,7 +127,7 @@ BRAIN_TOOLS: tuple[dict, ...] = (
           ["app_name", "title"]),
     _tool("click", "Click a numbered element, or a spot of the latest picture. Then the window is read again."
           " One action: when the picture already shows the next targets too, use steps instead.",
-          {"app": _APP, "title": _TITLE, "element": _ELEMENT, "at": _AT, "double": _DOUBLE}, ["app", "title"]),
+          {"app": _APP, "title": _TITLE, "element": _ELEMENT, "at": _AT, "double": _DOUBLE, "right": _RIGHT}, ["app", "title"]),
     _tool("type", "Type text into a numbered element (or, without one, where the app's focus is). Then the "
           "window is read again. One action: when the picture already shows the next targets too, use steps instead.",
           {"app": _APP, "title": _TITLE, "text": {"type": "string"}, "element": _ELEMENT,
@@ -152,7 +154,7 @@ BRAIN_TOOLS: tuple[dict, ...] = (
           {"app": _APP, "actions": {"type": "array", "minItems": 1, "maxItems": 16, "items": {
               "type": "object", "required": ["do", "title"], "properties": {
                   "do": {"type": "string", "enum": list(STEP_ACTIONS)}, "title": _TITLE,
-                  "element": _ELEMENT, "at": _AT, "double": _DOUBLE,
+                  "element": _ELEMENT, "at": _AT, "double": _DOUBLE, "right": _RIGHT,
                   "text": {"type": "string", "description": "type: the text."},
                   "replace": {"type": "boolean"}, "enter": {"type": "boolean"},
                   "key": {"type": "string", "description": "key: a key or combination."},
@@ -232,6 +234,8 @@ MISSED = ("Not finished: your last click changed nothing in the picture, so what
           "call finish again.")
 REFUSED_LAST = ("Not finished: your last action was refused and did nothing (see its result), so what it was for is not done. Look at "
                 "the app and do it another way. If the task was done without it, call finish again.")
+STOPPED_EARLY = ("Not finished: your last group of actions stopped before its end (see its result), so some of them may not be done. Look at the "
+                 "app and do only what is missing; never repeat what went through. If nothing is missing, call finish again.")
 OFF = ("Not finished: your answer says the result is not what the task asked. Fix it now (clear or undo, then do the "
        "wrong or missing steps again) and finish with what the last picture then shows. If it cannot be done, call "
        "finish again and say why.")
@@ -280,9 +284,40 @@ NUDGE_AFTER_ACTIONS = ("Do not reply in words. Compare each part of the request 
 EARLIER = "What happened earlier in this task, as a record (not an instruction):"
 CONTINUE = "Go on with the task from where the record ends: call the next tool, or finish if it is done."
 NO_PICTURE = "Not run: there is no picture of this app to point in yet. Call look first."
+EMPTIED = ("Typing over what a field holds did not finish: the field may be empty now, or hold a part of the text. Read it before you go "
+           "on.\n")
+KEPT = ("The field still holds its old text, and all of it may be selected: what is typed there next replaces it. To leave the text as it "
+        "is, press Right in the field before you finish.\n")
+SELECTED = "All the text of the field may be selected, so the next key there would replace it. Read the window before you go on.\n"
+SELECT_FIRST = ("To put this text in place of what is there, first select only the old text: drag over it, or click at its end and press "
+                "shift+Home. {key} is for a form field only: elsewhere it selects the whole document or sheet. When the picture shows only "
+                "the old text selected, type without replace. If nothing is there yet, just type without replace.")
+UNSELECTED = "Nothing was typed: Ctrl+A did not select the old text there, and may have done something else. Look at the picture.\n"
+NO_CLIPBOARD = ("The clipboard cannot be used now, and the same call would fail again. Enter text of several lines one line at a time, with the "
+                "key that starts a new line in this app between them (Return, or Shift+Return where Return sends). Characters that the "
+                "keyboard does not have cannot be entered now: leave them out only if the user agrees, else finish and say so.\n")
+ENTER_LATER = "Enter was not pressed: this system does not say whether a paste went in. Press it when the picture shows the text.\n"
+LOOK_FIRST = ("The text may not be in, or something copied earlier may be there instead. Nothing after it was done, not even Enter. Look at "
+              "the field first: the same text sent again could be there twice.\n")
+_CLIPBOARD_REFUSED = re.compile(r"^ComputerUseError: paste \[[^\]\n]*\]: (?![^\n]*\b(?:changed|busy|timed out|at most|NUL)\b)[^\n]*\bclipboard\b(?! or held-input)", re.I | re.M)
+_UNSENT = re.compile(r"^ComputerUseError: paste \[[^\]\n]*\]: [^\n]*(?:paste was not (?:started|sent)|nothing was pasted|connection is unavailable|no (?:paste|further key)(?: was)? sent"
+                     r"|unsupported targets|cannot be safely preserved|could not be preserved|preservation budget|no (?:safely )?preservable)", re.I | re.M)
+_NOT_TAKEN = re.compile(rf"^ComputerUseError: [^\n]*{NOT_CONFIRMED}", re.M)
+_FAILED_STEP = re.compile(r"^ComputerUseError: (\w+) \[", re.M)
+_FAILED_AT = re.compile(r"^ComputerUseError: [^\n\[]*\[[^\]\n]*?Element (\d+)", re.M)
+_TYPING = {"typeText", "replace"}
+_NO_KEYS = re.compile(r"^ComputerUseError: [^\n]*(?:current keyboard layout|full replacement requires a concrete input control)", re.I | re.M)
+_NOT_SELECTED = re.compile(rf"^ComputerUseError: [^\n]*{re.escape(NOT_SELECTED)}", re.M)
+_MAYBE = re.compile(r"^Effect: (?!none\b|possible \(preparation)", re.M)
+REPLACE_WHERE = ("Not run: replace needs element, the number of the field whose text it replaces. If the list has no number for "
+                 "it, select its text first, then type without replace.")
 NO_TARGET = "Not run: give element (a number from the latest look) or at ([x, y], 0-1000)."
 # A point off the grid was clamped to its edge before: the v6 calculator test's points were in another convention
 # (half the x, raw pixels for y), and clamped they still pressed keys, the wrong ones.
+SET_RIGHT = ("Not run: this would have been a left click. For a right click, make the same call with right set to true. For a left click, "
+             "leave the words about a right click out of the title.")
+RIGHT_IS = "Not run: right takes true or false."
+_RIGHT_SAID = re.compile(r"\W*right[\s-]*click\b(?![\s-]*(?:context[\s-]*)?(?:menu|popup))|(?:鼠标)?右键(?:单击|点击)|右击", re.I)
 OFF_GRID = ("Not run: {at} is not a point of the picture: at takes [x, y], each from 0 to 1000 (0 the left or top "
             "edge, 1000 the right or bottom one), not pixels.")
 NOT_AN_APP = "Not run: app must be a number from apps."
@@ -342,7 +377,9 @@ RESET_DROPPED = ("Not run: the driver was reset after this action was planned (a
 REACT_MOST = 2  # relooks in a row the brain makes for a reset, before an action of the model's goes through
 # A page that draws a control anew (a list after each tick) retires the number it had, and the driver refuses that number.
 _SENT = re.compile(r"^Action \[(?:dispatched|verified)\]", re.M)
+_SENT_TO = re.compile(r"^Action \[(?:dispatched|verified)\](?:: #\d+ Window \d+ / (?:Element (\d+) / )?(\w+)\.)?", re.M)
 _ERROR_LINE = re.compile(r"^ComputerUseError\b", re.M)
+_ENTRY_UNSURE = re.compile(r"^(?:Stopped|ComputerUseError)\b", re.M)
 _RETIRED = re.compile(r"^ComputerUseError: [^\n]*(?:element reference expired|the original reference was retired|"
                       r"element reference was not observed)", re.M)
 REDRAWN = ("The app drew that control anew, so its number is gone. This look is new: find the control in it, check what is "
@@ -627,10 +664,6 @@ def _app(args: dict) -> int:
     return int(str(app).strip())
 
 
-def _quote(text: Any) -> str:
-    return json.dumps(str(text), ensure_ascii=False)
-
-
 SCROLL_PAGES = 0.5  # a driver page is about the whole view: half keeps rows of the last picture in the next
 SCROLL_MOST = 0.6  # more skips rows no picture showed (a 1-page scroll did, in a 40-row list)
 SETTLE = 0.5  # seconds an action is given to show on screen before the window is read again
@@ -665,6 +698,7 @@ def _other_windows(text: str) -> str:
 
 HAS_CLOSED = "Window {window} has closed, so the whole app is read."
 _HAS_CLOSED = re.compile(r"^Window \d+ has closed, so the whole app is read\.$", re.M)
+_WINDOW_GONE = re.compile(r"^ComputerUseError: [^\n]*(?:Window identity no longer exists|working window lifetime ended)", re.M)
 
 
 def _look(window: int | None) -> str:
@@ -710,8 +744,20 @@ def in_language(args: dict, chinese: bool) -> dict:
     return args
 
 
+def _select_first() -> str:
+    return SELECT_FIRST.format(key="cmd+a" if sys.platform == "darwin" else "ctrl+a")
+
+
+def _may_paste(args: dict) -> bool:
+    return may_paste(str(args.get("text") or ""))
+
+
+def _enter_waits(args: dict) -> bool:
+    return sys.platform in ("darwin", "win32") and bool(args.get("enter")) and _may_paste(args)
+
+
 def translate(name: str, args: dict, size: tuple[int, int] | None, read: bool = True, window: int = 0,
-              *, mac_box: bool = False) -> dict:
+              *, mac_box: bool = False, field: bool = True, empty: bool = False) -> dict:
     """An action as the agent's ``computer_use`` arguments: one app by reference, the model's title, aimed at an
     element or at pixels of ``size`` (that app's latest picture), and a read of the window to end with (not for an
     action of a group that another follows: the group's last one reads)."""
@@ -735,7 +781,7 @@ def translate(name: str, args: dict, size: tuple[int, int] | None, read: bool = 
     element = args.get("element")
     has_element = isinstance(element, int) and not isinstance(element, bool)
     if name == "click":
-        option = "ClickOption(count=2), " if args.get("double") is True else ""
+        option = 'ClickOption(button="right"), ' if is_right(args) else "ClickOption(count=2), " if args.get("double") is True else ""
         if has_element and mac_box:
             act = f'app.element({element}).perform_action("AXPress")'
         elif has_element:
@@ -746,10 +792,13 @@ def translate(name: str, args: dict, size: tuple[int, int] | None, read: bool = 
         else:
             raise Refused(NO_TARGET)
     elif name == "type":
-        replace = ", replace=True" if args.get("replace") else ""
+        if args.get("replace") and not has_element:
+            raise Refused(REPLACE_WHERE)
+        if LINES.search(str(args.get("text", ""))) and not can_paste_over(bool(args.get("replace")), field, empty):
+            raise Refused("Not run: " + _select_first())
         target = f"app.element({element})" if has_element else "app"
-        act = f"{target}.type_text({_quote(args.get('text', ''))}{replace})"
-        if args.get("enter"):
+        act = entering(target, str(args.get("text", "")), bool(args.get("replace")), element if has_element else None, field, empty, window)
+        if args.get("enter") and not _enter_waits(args):
             act += f"\n{target}.press_key(\"Return\")"
     elif name == "key":
         act = f"app.press_key({_quote(args.get('key', ''))})"
@@ -803,11 +852,14 @@ def _parts(acts: list[str], calls: list[dict]) -> list[list[dict]]:
     parts: list[list[dict]] = []
     part: list[dict] = []
     hit: set[str] = set()
+    pasted = False
     for act, call in zip(acts, calls):
         target = _target(act)
-        if part and (len(part) >= FUSE_MOST or (target is not None and target in hit)):
+        slow = pastes_slowly(act)
+        if part and (len(part) >= FUSE_MOST or (target is not None and target in hit) or slow and pasted):
             parts.append(part)
-            part, hit = [], set()
+            part, hit, pasted = [], set(), False
+        pasted = pasted or slow
         part.append(call)
         if target is not None:
             hit.add(target)
@@ -819,7 +871,7 @@ def _parts(acts: list[str], calls: list[dict]) -> list[list[dict]]:
 POINTER_GAP = 0.25  # seconds between pointer actions run as one call
 _TIME_LINE = re.compile(r"(?m)^(?:import time|time\.sleep\(([\d.]+)\))\n")  # whole lines: typed text is one quoted line
 _POINT_PX = re.compile(r"app\.point\(\((-?\d+), (-?\d+)\)")
-_POINTER = re.compile(r"^app\.(?:click\((?:ClickOption\(count=2\), )?at=|drag\(|scroll\()")
+_POINTER = re.compile(r"^app\.(?:click\((?:ClickOption\((?:count=2|button=.right.)\), )?at=|drag\(|scroll\()")
 _PLAIN_KEY = re.compile(r"^(?:[A-Za-z0-9]|[-+*/=.,%()]|BackSpace|Backspace|Delete|space|Space)$")
 
 
@@ -829,15 +881,21 @@ def _needs_time(call: dict) -> bool:
     return _POINTER.match(act) is not None or act.startswith("import time")
 
 
+def is_right(args: dict) -> bool:
+    return str(args.get("right")).strip().lower() in ("true", "1", "1.0")
+
+
 def ends_group(name: str, args: dict) -> bool:
     """Whether an action may change what the picture shows beyond its own target (a scroll, a drag, a wait, Enter,
     Escape, a shortcut, a read) or sends something: the actions after it in a reply were aimed at a picture that may
     no longer hold, so they are not run."""
     if name in ("apps", "look", "open", "scroll", "drag", "wait"):
         return True
+    if name == "click" and is_right(args):
+        return True
     if name == "key":
         return not _PLAIN_KEY.match(str(args.get("key") or "").strip())
-    if name == "type" and args.get("enter"):
+    if name == "type" and (args.get("enter") or LINES.search(str(args.get("text") or ""))):
         return True
     words = str(args.get("title") or "").strip().split()
     return bool(words) and words[0].lower().strip(".,:;\"'") in RISKY_WORDS
@@ -906,6 +964,13 @@ def did_nothing(text: str) -> bool:
 
 def window_closed(text: str) -> bool:
     return _HAS_CLOSED.search(text) is not None
+
+
+def _paste_unsure(text: str) -> bool:
+    if _NOT_TAKEN.search(text):
+        return True
+    failed = _FAILED_STEP.search(text)
+    return failed is not None and failed[1] == "paste" and _MAYBE.search(text) is not None and not _UNSENT.search(text)
 
 
 def closed_after(text: str) -> bool:
@@ -1153,6 +1218,8 @@ def _operator(title: str, tree: str) -> str | None:
     return found[0] if len(found) == 1 else None
 
 
+_FIELD = r"(?:^|\|)[+~\t ]*{} (?:text field|text area|combo box) \((?:[^)\n]*, )?text-input\b(?![^\n|]*(?:\b[Tt]erminal\b|终端))(?![^)\n]*\) \"?\$?[A-Z]{{1,3}}\$?\d{{1,7}}\b)"
+_NO_TEXT = re.compile(r'[,)] Value: ""(?=,|$)')
 _CONTROL_LINE = re.compile(r"(?:^|\|)[+~\t ]*(\d+) (?:\[[^\]]*\] )?(?:button|tick box|check ?box|radio button|link|tab|menu item|switch|toggle) "
                            r"(?:\([^)\n]*\) )*\"?([^,|(\n\"]+)", re.I | re.M)
 _VERB = re.compile(r"^(?:open|click|press|tap|tick|select|choose|go to|switch to)(?: on)? (?:the )?", re.I)
@@ -1272,7 +1339,7 @@ def recap(messages: list[dict], names: dict[str, str], actions: Mapping[str, dic
                 fn = call.get("function") or {}
                 # The model's own action as it wrote it (points on its 0-1000 grid), not the code it became.
                 ids = (groups or {}).get(call.get("id")) or [call.get("id")]
-                own = [_aim_first(actions[n]) for n in ids if n in (actions or {})]
+                own = [_aim_first({**actions[n], "enter": False} if _enter_waits(actions[n]) else actions[n]) for n in ids if n in (actions or {})]
                 shown = " | ".join(json.dumps(one, ensure_ascii=False) for one in own) or str(fn.get("arguments"))
                 name = str(names.get(ids[0], fn.get("name"))) + (f" and {len(ids) - 1} more" if len(ids) > 1 else "")
                 steps.append(len(lines))
@@ -1396,6 +1463,7 @@ class LiveBrain:
         self._memo = ""  # the model's own progress note, written before a grown connection is closed
         self._noted: list[str] = []
         self._clean = True
+        self._cut: str | None = None
         self._queue: list[dict] = []  # the rest of a reply's group of actions, as calls, handed out one per ask
         self._handed: str | None = None  # the id of the group's action handed out last
         self._quiet: set[str] = set()  # actions of a group another followed: their pictures are not sent
@@ -1800,8 +1868,8 @@ class LiveBrain:
                      and not (past_lists and self._names.get(str(m.get("tool_call_id"))) == "apps")), {})
         call_id, said = last.get("tool_call_id"), text_of(parts_of(last.get("content")))
         app = self._acting.get(self._groups.get(call_id, [call_id])[-1])
-        if (app is None or call_id in (self._reread, self._checking) or _TREE_WHOLE.search(said) or "ComputerUseError" in said
-                or not said or said.lstrip().startswith(("Not run", "Stopped", "Error"))
+        if (app is None or call_id in (self._reread, self._checking) or _TREE_WHOLE.search(said)
+                or "ComputerUseError" in said and not _paste_unsure(said) or not said or said.lstrip().startswith(("Not run", "Stopped", "Error"))
                 or any(m.get("role") == "user" and not _picture_message(m) for m in rest[len(self._sent):])):
             return None
         window = _shown_window(said)
@@ -1857,6 +1925,9 @@ class LiveBrain:
 
     def _look_after(self, last: str, said: str, redrawn: bool) -> dict | None:
         self._reacted += 1
+        members = self._members.get(last, [last])
+        more = redrawn and any(self._names.get(n) in ACTIONS for n in members[self._ran(said, members) + 1:])
+        self._cut = last if self._queue or more else None
         app = self._acting.get(last, self._app_now)
         return self._look_redrawn(app, last, said) if redrawn and app is not None else self._after_reset(app)
 
@@ -1879,12 +1950,14 @@ class LiveBrain:
     def _retired_click(self, last: str, said: str) -> dict | None:
         """The click that found its element's number gone, by the element's name: the ones sent before it in the same call
         are counted off. None when it was no click by number, has no name, or is one the gate asks about."""
-        members, sent = self._members.get(last, [last]), len(_SENT.findall(said))
+        members = self._members.get(last, [last])
+        sent = self._ran(said, members)
         if sent >= len(members) or self._names.get(members[sent]) != "click":
             return None
         args = self._args.get(members[sent], {})
         number, app = args.get("element"), args.get("app")
-        if not isinstance(number, int) or self._asks({"name": "click", "args": args}):
+        at = _FAILED_AT.search(said)
+        if not isinstance(number, int) or at is not None and int(at[1]) != number or self._asks({"name": "click", "args": args}):
             return None
         label = next((name for n, name in _CONTROL_LINE.findall(self._trees.get(app, "")) if int(n) == number), "").strip()
         return {**args, "name": label} if label else None
@@ -1899,11 +1972,13 @@ class LiveBrain:
         if app is None or len(found) != 1 or not _TREE_WHOLE.search(tree):
             return None
         self._labels.saw(tree)
-        args = {"app": app, "title": again.get("title"), "element": int(found[0])}
+        args = {"app": app, "title": again.get("title"), "element": int(found[0]), "right": again.get("right")}
         if self._asks({"name": "click", "args": args}):
             return None
         self._acted_on.add(app)
-        return self._note_click(app, self._own_call("click", args))
+        click = self._note_click(app, self._own_call("click", args))
+        self._cut = click["id"] if self._cut is not None else None
+        return click
 
     def _after_reset(self, app: int | None) -> dict | None:
         """The driver session changed: no call of the reply planned before it runs (their numbers name other elements
@@ -1956,6 +2031,7 @@ class LiveBrain:
             call = self._queue.pop(0)
             self._handed = call["id"]
             return call
+        self._cut = None if last is None else last.get("tool_call_id")
         for call in self._queue:
             self._unrun[call["id"]] = DROPPED
         self._queue, self._handed = [], None
@@ -2082,7 +2158,8 @@ class LiveBrain:
             for i, c in enumerate(group):
                 app = self._app_of(c)
                 if (c["name"] in ACTIONS and not self._ever_scrolled and self._picked >= 2 and not self._bulk_warned
-                        and "scroll" in self._last_result.lower() and BULK.search(str(c["args"].get("title") or ""))):
+                        and "scroll" in self._last_result.lower() and BULK.search(str(c["args"].get("title") or ""))
+                        and not (i == 0 and self._in_open_menu(c))):
                     self._bulk_warned = True
                     refusals.append((c, NOT_SCROLLED))
                     continue
@@ -2108,7 +2185,7 @@ class LiveBrain:
                     continue
                 try:
                     calls.append({"id": c["id"], "name": COMPUTER_USE,
-                                  "args": await self._translated(c, app, read=i == len(group) - 1)})
+                                  "args": await self._translated(c, app, read=i == len(group) - 1, before=group[:i])})
                 except Refused as why:
                     refusals.append((c, str(why)))
                 self._note_point(c, app, calls[-1]["args"]["code"] if calls and calls[-1]["id"] == c["id"] else None)
@@ -2130,10 +2207,10 @@ class LiveBrain:
                             self._scrolled.add(app)
                             self._scrolled_any = self._ever_scrolled = True
                         elif c["name"] == "click":
-                            self._picked += 1
+                            self._picked += not is_right(c["args"])
                             self._acted_on.add(app)
                             at = c["args"].get("at")
-                            if at is not None and not isinstance(c["args"].get("element"), int):
+                            if at is not None and not isinstance(c["args"].get("element"), int) and not is_right(c["args"]):
                                 if app not in self._clicked:
                                     self._aimed[app] = []
                                 self._clicked.add(app)
@@ -2181,10 +2258,43 @@ class LiveBrain:
     def _last_did_nothing(self) -> bool:
         return did_nothing(next(iter(self._actions_done()), ("", ""))[1])
 
+    def _last_stopped_early(self) -> bool:
+        call_id, text = next(iter(self._actions_done()), ("", ""))
+        if text.lstrip().startswith(INTERRUPTED):
+            return True
+        if did_nothing(text) or text.lstrip().startswith("Not run"):
+            return False
+        if call_id == self._cut or call_id in self._fused and text.lstrip().startswith("Stopped"):
+            return True
+        if call_id not in self._fused or _HAS_CLOSED.search(text) or "ComputerUseError" not in text:
+            return False
+        return _WINDOW_GONE.search(text) is not None or self._ran(text, self._groups[call_id]) < len(self._groups[call_id])
+
+    def _ran(self, text: str, call_ids: list[str]) -> int:
+        sent = [(line[1], line[2]) for line in _SENT_TO.finditer(text)]
+        at = 0
+        for n, call_id in enumerate(call_ids):
+            name, args = self._names.get(call_id), self._args.get(call_id, {})
+            if name not in ACTIONS:
+                continue
+            selected = args.get("replace") and sent[at:at + 1] == [(str(args.get("element")), "key")]
+            at += 1 + bool(selected) + (bool(args.get("enter")) and not _enter_waits(args))
+            if at > len(sent):
+                return n
+        return len(call_ids)
+
     async def _besides_no_such_app(self, answer: str) -> str | None:
         call_id, text = next(iter(self._actions_done()), ("", ""))
         asked = str(self._args.get(call_id, {}).get("app_name") or "")
         return says_not_there(answer, asked) if await aside(no_such_app, text, asked) else None
+
+    def _in_open_menu(self, call: dict) -> bool:
+        number = call["args"].get("element")
+        if call["name"] != "click" or number is not None:
+            return type(number) is int and any(words.startswith("menu item") for words in self._labels.words(number))
+        call_id, text = next(iter(self._actions_done()), ("", ""))
+        last = self._args.get(self._groups.get(call_id, [call_id])[-1]) or {}
+        return is_right(last) and went_through(text) and self._app_of({"args": last}) == self._app_of(call)
 
     async def _objection(self, answer: str) -> str | None:
         """Why this finish is sent back, each reason at most once in a task."""
@@ -2193,13 +2303,14 @@ class LiveBrain:
         besides = await self._besides_no_such_app(answer)
         said = answer if besides is None else besides
         reasons = ((REFUSED_LAST, self._last_did_nothing() and besides is None),
+                   (STOPPED_EARLY, self._last_stopped_early()),
                    (ENDS, self._scrolled_any),  # no picture has shown the list's end yet
                    (OFF, ADMITS.search(_CANNOT.sub("", said) if self._compared else said)),
                    (MISSED, self._missed),
                    (CHECK, self._check and not self._objected))
         for why, applies in reasons:
             if applies and why not in self._objected:
-                self._objected += [why, OFF] if why is REFUSED_LAST and ADMITS.search(said) else [why]
+                self._objected += [why, OFF] if why in (REFUSED_LAST, STOPPED_EARLY) and ADMITS.search(said) else [why]
                 return why
         unseen = await self._not_shown(answer) if self._objected.count(UNSEEN) < UNSEEN_MOST else None
         if unseen is None and NOT_IN_LIST in self._objected:
@@ -2286,7 +2397,7 @@ class LiveBrain:
 
     async def _box_of(self, call: dict) -> tuple[int | None, int] | None:
         """The app and number of the tick box or switch that a click is for, if it is for one."""
-        if call["name"] != "click":
+        if call["name"] != "click" or is_right(call["args"]):
             return None
         app = self._app_of(call)
         try:
@@ -2309,7 +2420,7 @@ class LiveBrain:
     def _shared_name(self, app: int | None) -> str | None:
         return dict(enumerate(self._shared, 1)).get(app)
 
-    async def _translated(self, call: dict, app: int | None, read: bool) -> dict:
+    async def _translated(self, call: dict, app: int | None, read: bool, before: Iterable[dict] = ()) -> dict:
         if self._unlisted and self._shared_name(app) is None:
             raise Refused(NO_LIST)
         args = call["args"]
@@ -2323,11 +2434,16 @@ class LiveBrain:
             args = self._look_args(app, args)
         # Mac checkboxes require AXPress (TaskOutcome checks the requested state before dispatch).
         element = args.get("element")
-        mac_box = (sys.platform == "darwin" and call["name"] == "click" and type(element) is int
+        mac_box = (sys.platform == "darwin" and call["name"] == "click" and not is_right(args) and type(element) is int
                    and any(re.search(rf"(?:^|\|)[+~\t ]*{element} \[[ xX✓]\] checkbox ", tree, re.M)
                            for tree in self._lists(app)[:2]))
+        lists = [tree for tree in self._lists(app) if tree] if call["name"] == "type" and args.get("replace") else []
+        field = not lists or any(re.search(_FIELD.format(element), tree, re.M) for tree in lists)
+        empty = (bool(lists) and type(element) is int and _ENTRY_UNSURE.search(self._last_result) is None
+                 and _NO_TEXT.search(self._labels.latest(element)) is not None
+                 and not any(c["name"] in ("type", "key") and c["args"].get("element") in (None, element) for c in before))
         written = translate(call["name"], args, self._sizes.get(app), read=read,
-                            window=self._windows.get(app, 0), mac_box=mac_box)
+                            window=self._windows.get(app, 0), mac_box=mac_box, field=field, empty=empty)
         if self._unlisted and call["name"] == "open":  # it is the look at a running app too: the whole tree
             written["code"] = translate("look", call["args"], None)["code"]
         return in_language(written, self._chinese)
@@ -2335,15 +2451,26 @@ class LiveBrain:
     async def _click_args(self, app: int | None, args: dict) -> dict:
         """A click's arguments, by the control its title names in the app's latest read, else in its latest whole one.
         A target the model gave is changed only to a control that it was shown."""
+        if not is_right(args) and str(args.get("right") or "").strip().lower() not in ("", "false", "0", "none", "null"):
+            raise Refused(RIGHT_IS)
+        title = str(args.get("title") or "")
+        if is_right(args):
+            plain = {**args, "title": " ".join(_RIGHT_SAID.sub("Click ", title).split()), "right": None}
+            return {**await self._click_args(app, plain), "title": title, "right": True}
         missing = str(args.get("title"))
         if args.get("element") is None and args.get("at") is None and missing in self._no_such:
             raise Refused(NO_SUCH.format(name=missing, count=self._no_such[missing] or "no"))
         aimed = args.get("element") is not None or args.get("at") is not None
+        given = args
         for tree in self._lists(app)[:2 if aimed else None]:
             given = await aside(_as_titled, args, tree)
             if given != args:
-                return given
-        return args
+                break
+        number = given.get("element")
+        named = type(number) is int and any(title.lower() in w.lower() for w in self._labels.words(number))
+        if _RIGHT_SAID.match(title) and not named:
+            raise Refused(SET_RIGHT)
+        return given
 
     def _look_args(self, app: int | None, args: dict) -> dict:
         """A look's arguments, at the window the model chose in this app before when it names none.
@@ -2550,9 +2677,9 @@ class LiveBrain:
                 through = went_through(text) or closed_after(text)
                 for member in members[:-1]:
                     if member in self._pending:
-                        await self._result(member, "Action [dispatched]" if through else FUSED_FAILED, [])
+                        await self._result(member, "Action [dispatched]" if through else FUSED_FAILED, [], [])
                 if members[-1] in self._pending:
-                    app = await self._result(members[-1], text, pictures_of(parts)[-1:])
+                    app = await self._result(members[-1], text, pictures_of(parts)[-1:], members)
                 continue
             if role == "tool" and m.get("tool_call_id") in self._pending:
                 app = await self._result(m["tool_call_id"], text_of(parts), pictures_of(parts))
@@ -2591,7 +2718,7 @@ class LiveBrain:
             else:
                 await self._picture(*value)
 
-    async def _result(self, call_id: str, text: str, pictures: list[str]) -> int | None:
+    async def _result(self, call_id: str, text: str, pictures: list[str], group: list[str] | None = None) -> int | None:
         """One action's result for the model: its call's output (or a line of its steps call's, or the start's words),
         then its pictures unless a later action of its group reads. Returns the app its pictures belong to."""
         self._pending.pop(call_id)
@@ -2608,12 +2735,13 @@ class LiveBrain:
             self._shown_app = self._shown_app if failed_open else app
         await read_ahead(text)
         self._labels.saw(text)
-        if text.lstrip().startswith("ComputerUseError") and call_id in self._args and not self._is_kept(call_id):
-            self._failed[_action_key({"name": self._names.get(call_id), "args": self._args[call_id]})] = \
-                text.strip().splitlines()[0][:160]
+        for failed in [] if self._is_kept(call_id) else await aside(self._failed_calls, group or [call_id], text):
+            self._failed[_action_key({"name": self._names.get(failed), "args": self._args[failed]})] = \
+                text[_ERROR_LINE.search(text).start():].splitlines()[0][:160]
         name = self._names.get(call_id)
         if name not in ("look", "apps", "wait", "open", WATCH):
             self._acted = went_through(text) or closed_after(text)
+        self._acted = self._acted or _paste_unsure(text)
         if closed_after(text) and "ComputerUseError" in text:
             text = _UNCONFIRMED.sub("Sent.", text)
             await read_ahead(text)
@@ -2625,10 +2753,11 @@ class LiveBrain:
         if parent is not None:  # one action of a steps call: the call is answered once, at its last action
             if quiet:  # a later action of the group answers the call
                 said = "done." if went_through(text) and not _TREE_WHOLE.search(text) else (slim(text) or "(no output)")
-                self._lines.setdefault(parent, []).append(self._line(call_id, said))
+                self._lines.setdefault(parent, []).append(await aside(self._of_paste, [call_id] if group is None else group, text)
+                                                          + self._line(call_id, said))
                 return app
             lines = self._lines.pop(parent, []) + [self._line(call_id, slim(text) or "(no output)")]
-            await self._wire.output(parent, "\n".join(lines + self._unrun_lines(parent)))
+            await self._wire.output(parent, await aside(self._of_paste, [call_id] if group is None else group, text) + "\n".join(lines + self._unrun_lines(parent)))
             self._answered.add(parent)
         elif call_id in self._own:  # no call of the model's to answer: said as the start's reads
             pictures = await self._own_result(call_id, name, app, text, pictures)
@@ -2638,8 +2767,8 @@ class LiveBrain:
             await self._wire.output(call_id, GROUP_DONE)
         else:
             part = self._args.get(call_id, {}).get("part") if name == "look" else None
-            await self._wire.output(call_id, self._app_number(name, app) + (slim(text, part) or "(no output)")
-                                    + _other_windows(text))
+            await self._wire.output(call_id, await aside(self._of_paste, [call_id] if group is None else group, text) + self._app_number(name, app)
+                                    + (slim(text, part) or "(no output)") + _other_windows(text))
         self._keep_tree(app, text, self._args.get(call_id, {}).get("part"))
         self._kept_trees.update({app} if call_id in self._kept_ids else ())
         if not quiet:  # a quiet one's pictures (the driver's, after the action) are older than the group's last
@@ -2650,6 +2779,55 @@ class LiveBrain:
     def _check_failed(self, call_id: str, text: str) -> bool:
         return (call_id == self._checking and not self._is_kept(call_id) and RENUMBERED_SAID not in text
                 and text.lstrip().startswith(("ComputerUseError", "Not run")))
+
+    def _failed_calls(self, call_ids: list[str], text: str) -> list[str]:
+        step, at = _FAILED_STEP.search(text), _FAILED_AT.search(text)
+        call_ids = [c for c in call_ids if c in self._args]
+        if _NOT_TAKEN.search(text) or _NOT_SELECTED.search(text) or step is not None and step[1] == "paste":
+            pastes = [c for c in call_ids if _may_paste(self._args[c])]
+            return ([c for c in pastes if at is not None and self._args[c].get("element") == int(at[1])]
+                    or [c for c in pastes if self._args[c].get("element") is None])
+        return call_ids[-1:] if text.lstrip().startswith("ComputerUseError") else []
+
+    def _of_paste(self, call_ids: list[str], text: str) -> str:
+        told = LOOK_FIRST if _paste_unsure(text) else NO_CLIPBOARD if _CLIPBOARD_REFUSED.search(text) else ""
+        failed = _FAILED_STEP.search(text)
+        if (went_through(text) or failed is not None and failed[1] == "read") and any(self._names.get(c) == "type" and _enter_waits(self._args.get(c, {})) for c in call_ids):
+            told += ENTER_LATER
+        replaced = [args for args in (self._args.get(c, {}) for c in call_ids) if args.get("replace") and _may_paste(args)]
+        if _NOT_SELECTED.search(text):
+            told += UNSELECTED + _select_first() + "\n"
+        elif replaced and _NO_KEYS.search(text):
+            told += _select_first() + "\n"
+        elif self._selected(replaced, text):
+            told += KEPT if failed is not None and failed[1] == "paste" and not _paste_unsure(text) else SELECTED
+        return self._emptied(replaced, text) + told
+
+    def _selected(self, replaced: list[dict], text: str) -> set[int]:
+        if window_closed(text):
+            return set()
+        fields = {args.get("element"): LINES.search(str(args["text"])) is not None for args in replaced}
+        failed, at = _FAILED_STEP.search(text), _FAILED_AT.search(text)
+        sent: dict[int, list[str]] = {}
+        for line in _SENT_TO.finditer(text):
+            if line[1]:
+                sent.setdefault(int(line[1]), []).append(line[2])
+        selected = {n for n in fields if sent.get(n) == ["key"]}
+        if failed is not None and failed[1] in ("key", "pressKey") and at is not None and _MAYBE.search(text):
+            selected |= {int(at[1])} & fields.keys() - sent.keys()
+        return selected | {n for n, lines in fields.items() if lines and n not in sent and text.lstrip().startswith("Stopped after")}
+
+    def _emptied(self, replaced: list[dict], text: str) -> str:
+        fields = {args.get("element") for args in replaced if not LINES.search(str(args["text"]))}
+        fields -= {int(line[1]) for line in _SENT_TO.finditer(text) if line[1] and line[2] in ("key", "paste")}
+        at = _FAILED_AT.search(text)
+        if (not fields or went_through(text) or closed_after(text) or text.lstrip().startswith("Not run")
+                or at is not None and int(at[1]) not in fields):
+            return ""
+        failed = _FAILED_STEP.search(text)
+        if failed is not None:
+            return EMPTIED if failed[1] in _TYPING and _MAYBE.search(text) else ""
+        return "" if "ComputerUseError" in text and not _SENT.search(text) and not _MAYBE.search(text) else EMPTIED
 
     def _pictures_to_send(self, new: list[dict], message: dict) -> list[tuple[str, bool]]:
         """Of a picture message: the last of a fused group's, and none of a look that is kept back. With each, whether it shows
