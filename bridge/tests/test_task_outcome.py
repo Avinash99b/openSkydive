@@ -965,9 +965,9 @@ def test_what_is_later_shown_as_wrong_is_no_longer_kept(request_text, good, bad)
 def test_a_dialog_that_is_cancelled_does_not_touch_another_app():
     form = 'Window 0, App: "Form".\nTree: full\n9 [x] checkbox 加急'
     check = TaskOutcome("勾选加急")
-    for app, met in (("Mail", True), ("Form", False)):
+    for app, button, met in (("Mail", "取消", True), ("Form", "取消", False), ("Form", "好", True)):
         check.saw(form)
-        check.refusal("app.element(4).click()", "button 取消", "关闭")
+        check.refusal("app.element(4).click()", f"button {button}", "关闭")
         check.saw(f'{live_brain.HAS_CLOSED.format(window=2)}\nApp: "{app}".\nTree: full\nWindow 0: "List"; window=0\n1 text Menu')
         assert (check.failure() is None) is met
 

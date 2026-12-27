@@ -49,7 +49,7 @@ def can_paste_over(replace: bool, field: bool, empty: bool) -> bool:
 
 
 def entering(target: str, text: str, replace: bool, element: int | None, field: bool = True, empty: bool = False,
-             window: int = 0) -> str:
+             window: int | None = 0) -> str:
     text = re.sub("\r\n?", "\n", text) if _on_linux() else text
     typed = f"{target}.type_text({quote(text)}{', replace=True' if replace else ''})"
     pasted = f"{target}.paste({quote(text)})"
@@ -90,7 +90,7 @@ def _typed(line: ast.stmt) -> ast.stmt | None:
             window = re.search(r"\bwindow=(\d+), full=True, until_text=", ast.unparse(line))
             for empty in (False, True):
                 written = ast.parse(entering(ast.unparse(target), text, bool(more), element, empty=empty,
-                                             window=int(window[1]) if window else 0)).body
+                                             window=int(window[1]) if window else None)).body
                 if len(written) == 1 and ast.dump(written[0]) == ast.dump(line):
                     return line.body[0]
     return None
