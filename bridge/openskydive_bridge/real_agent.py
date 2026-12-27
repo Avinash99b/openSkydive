@@ -40,6 +40,7 @@ from .plan_access import PlanAccess
 from .openjiuwen_shapes import AgentFailed, Call, answer_text, argument_names, as_sent, read_call
 from .first_look import exchange, look_code, named_apps, running_apps
 from . import open_first
+from .read_ahead import read_ahead, read_answers_ahead
 from .restart import Refresher, with_apps
 from .point_labels import GivenPictures, PointLabels, Seen, to_ask_about
 from .screen_text import recognizer
@@ -582,6 +583,7 @@ class RealAgent:
             return result
         text = "\n".join(getattr(block, "text", "") for block in getattr(result, "content", None) or []
                          if getattr(block, "type", "") == "text")
+        await read_ahead(text)
         self._note_denied(text)
         return Reply(not getattr(result, "isError", True), text)
 
@@ -617,6 +619,7 @@ class RealAgent:
         or its MCP session restarted, or the connection about to reset the worker by itself before this call (it does
         after a cancelled call: computer_use_agent/connection.py ``_needs_reset``). Each counted once."""
         connection = getattr(self._toolkit, "connection", None)
+        read_answers_ahead(connection)
         session = getattr(connection, "session", None)
         if session is not None:
             driver = hash((id(connection), id(session)))

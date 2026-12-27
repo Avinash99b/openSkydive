@@ -13,9 +13,11 @@ from .agent_port import Authorize, OnEvent
 from .app_bindings import Bindings
 from .code_check import KNOWN, check
 from .code_loop import Cut, Worker, begin_run, kept_may_send, limited, reset_when_held
+from .element_labels import result_text
 from .messages import Message, sentence_of
 from .openjiuwen_shapes import AgentFailed
 from .protocol import Outcome, StepAnswer
+from .read_ahead import read_ahead
 from .redact import Redactor
 
 log = logging.getLogger(__name__)
@@ -218,6 +220,8 @@ async def run_step(
         # Cut at code_loop's limit, or when the run is paused or stopped; the desktop's worker is then reset.
         result = await limited(send, code, held, worker=worker, before_dispatch=check_step)
         whole = not isinstance(result, Cut) and dict(result).get("isError") is False
+        if not isinstance(result, Cut):
+            await read_ahead(result_text(dict(result)))
     except asyncio.CancelledError:
         on_event("tool_cancelled", {"name": TOOL, "effect": "possible"})
         raise

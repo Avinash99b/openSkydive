@@ -19,6 +19,7 @@ from openskydive_bridge.preamble import _PREAMBLES
 from openskydive_bridge.scope import OneApp
 
 from .driver_fixtures import CALCULATOR
+from .test_element_labels import TOO_MUCH
 
 SYSTEM = {"role": "system", "content": "You are the jiuwen agent (a long prompt the brain does not send)."}
 TOOLS = [{"type": "function", "function": {"name": n, "description": "", "parameters": {"type": "object"}}}
@@ -696,7 +697,7 @@ def test_a_new_connection_gets_the_part_the_model_read_last():
     ask(b, history)
     history += result("c1", long_page(), png(10, 10))
     ask(b, history)
-    assert "400 button Send feedback" in b._stored_tree(1, "Tree: changes")
+    assert "400 button Send feedback" in asyncio.run(b._stored_tree(1, "Tree: changes"))
     assert "400 button Send feedback" in live_brain.recap(history, b._names, b._args)[0]
 
 
@@ -742,7 +743,7 @@ def test_an_error_after_a_long_list_of_marked_changes_is_told(mark):
 def test_a_new_connection_is_given_an_element_at_the_edge_that_comes_last(rows, last):
     b = brain([])
     b._keep_tree(1, f"{long_page(rows)}\n{last}\n\n{LATE_ERROR}", 9)
-    stored = b._stored_tree(1, "Tree: changes")
+    stored = asyncio.run(b._stored_tree(1, "Tree: changes"))
     assert stored.count(last.split("\n")[-1]) == 1 and "The window did not answer." not in stored
 
 
@@ -750,7 +751,7 @@ def test_a_new_connection_is_not_given_the_error_that_followed_an_older_tree():
     for tree in (long_page(), long_page(5), "Tree: full\n0 window Story number 1 of"):
         b = brain([])
         b._keep_tree(1, f"{tree}\n\n{LATE_ERROR}")
-        stored = b._stored_tree(1, "Tree: changes")
+        stored = asyncio.run(b._stored_tree(1, "Tree: changes"))
         assert "Story number 1 of" in stored and "The window did not answer." not in stored
 
 
@@ -2565,6 +2566,17 @@ def test_what_the_look_showed_is_known_for_the_question_before_a_risky_step_and_
     code = ask(b, history).calls[0]["args"]["code"]
     assert "element(90)" in code and "element(91)" not in code
     assert b._look_args(1, {"app": 1, "window": 3})["window"] == 3
+
+
+def test_after_a_page_too_much_to_read_a_click_may_be_asked_about_until_a_whole_read():
+    b, history = _grows_after(NEW_PAGE.format("unchanged"), WAIT)
+    page, click = WHOLE_PAGE.replace("Buy", "Next"), {"name": "click", "args": {"app": 1, "title": "Go on", "element": 90}}
+    ask(b, history + result(ask(b, history).calls[0]["id"], page, png(10, 12)))
+    assert not b._asks(click)
+    b._labels.saw(TOO_MUCH)
+    assert b._asks(click)
+    b._labels.saw(page)
+    assert not b._asks(click)
 
 
 @pytest.mark.parametrize("said", ["", "Not run: the user said no.", "Stopped: the user paused the task while this call ran.", "Error: no such tool"])
