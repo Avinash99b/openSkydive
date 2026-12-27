@@ -2,14 +2,17 @@
 
 import asyncio
 import re
+import subprocess
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from threading import Event
 from typing import ParamSpec, TypeVar
 
 from .agent_port import Authorize, OnEvent
 from .commands.media import Media, MediaError, Request
 from .commands.sound import NEAR, Change, Level, NoSound, Sound, stayed
 from .commands.websites import Page
+from .computer_appearance import Appearance
 from .driver import plain_failure
 from .messages import Message
 from .openjiuwen_shapes import AgentFailed
@@ -184,3 +187,33 @@ class MediaAgent(PreviewAgent):
         if not confirmed:
             raise AgentFailed(Message("failed.instantFailed", title=self._request.title))
         return self._request.result
+
+
+class ThemeAgent(PreviewAgent):
+    def __init__(self, dark: bool, chinese: bool, change: Appearance, epoch: Callable[[], int | None], preview: CommandPreview) -> None:
+        self._dark, self._chinese, self._change, self._epoch, self._preview = dark, chinese, change, epoch, preview
+
+    def _label(self, kind: str, on: str, off: str) -> Message:
+        action = "darkOn" if self._dark else "darkOff"
+        message = Message(f"{kind}.{action}")
+        return message.worded(on if self._dark else off) if self._chinese else message
+
+    async def run(self, query: str, conversation_id: str, on_event: OnEvent, authorize: Authorize) -> str:
+        title = self._label("step", "打开深色模式", "关闭深色模式")
+        if (preview := await self._preview.before(title, self._chinese)) is not None:
+            return preview
+        if (note := await authorize(str(title), "")) is not None:
+            return note
+        epoch = self._epoch()
+        if epoch is None:
+            return Message("done.interrupted")
+        on_event("acted", {})
+        expired = Event()
+        try:
+            if await _in_time(self._change, self._dark, lambda: self._epoch() == epoch and not expired.is_set()):
+                return self._label("done", "深色模式已打开。", "深色模式已关闭。")
+        except (OSError, subprocess.SubprocessError) as error:
+            raise AgentFailed(Message("failed.instantUnsure", title=title)) from error
+        finally:
+            expired.set()
+        raise AgentFailed(Message("failed.instantFailed", title=title))
