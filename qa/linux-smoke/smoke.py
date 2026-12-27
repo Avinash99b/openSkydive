@@ -17,7 +17,8 @@ begun again, to tell an idle-only failure from an app that takes no task at all.
 - the ring goes away once the task is finished;
 - the app wrote no Rust panic to its output;
 - no X error other than a window closing while it was read (linux_ring_check.X records them instead of exiting);
-- the bar is less than 150 px tall, and sized to its 48 px pill at 1.3 text scaling (GDK_DPI_SCALE).
+- the bar is less than 150 px tall, and sized to its 48 px pill at both 1.3 and 1.0 text scaling
+  (GDK_DPI_SCALE).
 
 Exits 0 when every check passes, 1 when one fails. The app's output is left in --out for the CI artifact.
 """
@@ -41,9 +42,13 @@ from openskydive_bridge.app_link import AppLink, read_endpoint  # noqa: E402
 from openskydive_bridge.remote_control import RemoteControl  # noqa: E402
 
 RING_PX = 6  # src-tauri/src/ring.rs, at a scale of 1 (Xvfb)
-TEXT_SCALE = 1.3  # GDK_DPI_SCALE: GNOME text scaling that WebKit reports as the device pixel ratio
+TEXT_SCALES = (1.3, 1.0)  # GDK_DPI_SCALE values: GNOME text scaling, and unscaled
 BAR_PILL_PX = 48  # the bar's pill while a task acts, in CSS pixels
-BAR_HEIGHT = math.ceil(BAR_PILL_PX * TEXT_SCALE)  # its window height in physical pixels at that text scale
+
+
+def bar_height(text_scale: float) -> int:
+    """The bar window's height in physical pixels at this text scale."""
+    return math.ceil(BAR_PILL_PX * text_scale)
 
 
 def wait_for(what, seconds: float, every: float = 0.25):
@@ -124,17 +129,18 @@ def through(x: "ring.X", before: list[int], width: int, height: int) -> list[tup
             for name, point, was, got in zip(names, points, before, now)]
 
 
-def checks(windows: list[dict]) -> list[tuple[bool, str]]:
+def checks(windows: list[dict], text_scale: float) -> list[tuple[bool, str]]:
     """linux_ring_check's verdict, with the strips' exact thickness and the bar's text-scaled height added."""
     out = list(ring.verdict(windows))
+    want = bar_height(text_scale)
     for w in windows:
         if w["title"] == ring.TITLES[0] and w["viewable"]:
             thin = min(w["width"], w["height"])
             out.append((thin == RING_PX, f"ring strip {w['width']}x{w['height']}: {thin} px thin (want {RING_PX})"))
         if w["title"] == ring.BAR and w["viewable"]:
-            out.append((w["height"] == BAR_HEIGHT,
-                        f"bar {w['width']}x{w['height']}: {w['height']} px tall (want {BAR_HEIGHT}, "
-                        f"a {BAR_PILL_PX} px pill at {TEXT_SCALE} text scale)"))
+            out.append((w["height"] == want,
+                        f"bar {w['width']}x{w['height']}: {w['height']} px tall (want {want}, "
+                        f"a {BAR_PILL_PX} px pill at {text_scale} text scale)"))
     return out
 
 
@@ -170,7 +176,7 @@ async def begin(mcp_file: Path, x: "ring.X", results: list) -> RemoteControl | N
     return None
 
 
-async def begin_and_check(mcp_file: Path, x: "ring.X") -> list[tuple[bool, str]]:
+async def begin_and_check(mcp_file: Path, x: "ring.X", text_scale: float) -> list[tuple[bool, str]]:
     results: list[tuple[bool, str]] = []
     _, width, height, _, _ = x.attrs(x.root)
     before = under_points(x, middles(width, height))
@@ -191,7 +197,7 @@ async def begin_and_check(mcp_file: Path, x: "ring.X") -> list[tuple[bool, str]]
             wait_for, lambda: len([w for w in strips(x) if w["viewable"]]) == ring.STRIPS, 20)
         results.append((bool(shown), "the ring showed within 20 s of the task's start"))
         windows = ring.read(x, False)
-        results += checks(windows) + placed(windows, width, height) + through(x, before, width, height)
+        results += checks(windows, text_scale) + placed(windows, width, height) + through(x, before, width, height)
         await remote.finish("Smoke test done")
         gone = await asyncio.to_thread(wait_for, lambda: not any(w["viewable"] for w in strips(x)), 20)
         results.append((bool(gone), "the ring went away within 20 s of the task's end"))
@@ -213,41 +219,46 @@ def main() -> int:
         print(f"FAIL  no X display: {error}")
         return 1
 
-    home = Path(tempfile.mkdtemp(prefix="openskydive-home-"))
-    # Later than any version, so no notice of an update opens.
-    (home / "settings.json").write_text(json.dumps({"mcpEnabled": True, "lastVersion": "999.0.0"}))
-    mcp_file = home / "mcp.json"
-    env = {**os.environ, "OPENSKYDIVE_FAKE": "1", "OPENSKYDIVE_HOME": str(home), "OPENSKYDIVE_MCP_FILE": str(mcp_file),
-           "GDK_DPI_SCALE": str(TEXT_SCALE), "RUST_BACKTRACE": "1"}
-    log = out / "app.log"
     results: list[tuple[bool, str]] = []
-    with open(log, "wb") as output:
-        app = subprocess.Popen([a.app], stdout=output, stderr=subprocess.STDOUT, env=env)
-        try:
-            # The bar stays hidden, with no X window yet, until a task begins.
-            linked = wait_for(mcp_file.exists, 60)
-            results.append((bool(linked), "the app wrote its MCP link file within 60 s"))
-            if linked:
-                try:
-                    results += asyncio.run(begin_and_check(mcp_file, x))
-                except Exception as error:  # noqa: BLE001 - reported as a failed check, with what was on screen
-                    results.append((False, f"the task through the MCP link: {type(error).__name__}: {error}"))
-            if not all(ok for ok, _ in results):
-                print("windows with a title on the X server:", titled(x))
-            results.append((app.poll() is None, "the app is still running"))
-        finally:
-            app.terminate()
+    logs: list[Path] = []
+    for text_scale in TEXT_SCALES:
+        home = Path(tempfile.mkdtemp(prefix="openskydive-home-"))
+        # Later than any version, so no notice of an update opens.
+        (home / "settings.json").write_text(json.dumps({"mcpEnabled": True, "lastVersion": "999.0.0"}))
+        mcp_file = home / "mcp.json"
+        env = {**os.environ, "OPENSKYDIVE_FAKE": "1", "OPENSKYDIVE_HOME": str(home),
+               "OPENSKYDIVE_MCP_FILE": str(mcp_file), "GDK_DPI_SCALE": str(text_scale), "RUST_BACKTRACE": "1"}
+        log = out / f"app-{text_scale}.log"
+        logs.append(log)
+        run: list[tuple[bool, str]] = []
+        with open(log, "wb") as output:
+            app = subprocess.Popen([a.app], stdout=output, stderr=subprocess.STDOUT, env=env)
             try:
-                app.wait(timeout=10)
-            except subprocess.TimeoutExpired:
-                app.kill()
-                app.wait()
-    text = log.read_text(errors="replace")
-    results.append(("panicked" not in text, "no Rust panic in the app's output"))
+                # The bar stays hidden, with no X window yet, until a task begins.
+                linked = wait_for(mcp_file.exists, 60)
+                run.append((bool(linked), "the app wrote its MCP link file within 60 s"))
+                if linked:
+                    try:
+                        run += asyncio.run(begin_and_check(mcp_file, x, text_scale))
+                    except Exception as error:  # noqa: BLE001 - reported as a failed check, with what was on screen
+                        run.append((False, f"the task through the MCP link: {type(error).__name__}: {error}"))
+                if not all(ok for ok, _ in run):
+                    print("windows with a title on the X server:", titled(x))
+                run.append((app.poll() is None, "the app is still running"))
+            finally:
+                app.terminate()
+                try:
+                    app.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    app.kill()
+                    app.wait()
+        text = log.read_text(errors="replace")
+        run.append(("panicked" not in text, "no Rust panic in the app's output"))
+        results += [(ok, f"[text scale {text_scale}] {line}") for ok, line in run]
     results.append(x.error_check())
     for ok, line in results:
         print(("PASS  " if ok else "FAIL  ") + line)
-    print(f"app output: {log}")
+    print("app output: " + ", ".join(str(log) for log in logs))
     return 0 if all(ok for ok, _ in results) else 1
 
 

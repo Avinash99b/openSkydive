@@ -116,26 +116,32 @@ pub fn css_to_logical(pixel_ratio: Option<f64>, window_scale: f64) -> f64 {
     }
 }
 
+/// The page's device pixel ratio to convert CSS pixels with, or none where the conversion is not used. Only Linux
+/// reports GNOME text scaling above the window scale; macOS and Windows keep their existing sizing.
+pub fn page_ratio(pixel_ratio: Option<f64>, linux: bool) -> Option<f64> {
+    if linux {
+        pixel_ratio.filter(|ratio| ratio.is_finite() && *ratio > 0.0)
+    } else {
+        None
+    }
+}
+
+/// Round a size up to whole logical pixels, ignoring floating-point noise below a ten-thousandth of a pixel.
+fn ceil_size(value: f64) -> f64 {
+    (value - 1e-4).ceil()
+}
+
+/// The logical size of a bar whose page asks for `width` × `height` CSS pixels.
+pub fn bar_size_in_logical(width: f64, height: f64, pixel_ratio: Option<f64>, window_scale: f64) -> (f64, f64) {
+    let factor = css_to_logical(pixel_ratio, window_scale);
+    (ceil_size(width * factor), ceil_size(height * factor))
+}
+
 /// The room the bar has on `work_area`, in CSS pixels of its page.
 pub fn bar_room_in_css(work_area: Area, pixel_ratio: Option<f64>, window_scale: f64) -> (f64, f64) {
     let (width, height) = bar_room(work_area);
     let factor = css_to_logical(pixel_ratio, window_scale);
     (width / factor, height / factor)
-}
-
-/// The window placement and the CSS room for a bar whose page asks for `width` × `height` CSS pixels.
-pub fn bar_placement(
-    work_area: Area,
-    spot: Option<Spot>,
-    width: f64,
-    height: f64,
-    pixel_ratio: Option<f64>,
-    window_scale: f64,
-) -> (Placement, (f64, f64)) {
-    let factor = css_to_logical(pixel_ratio, window_scale);
-    let (w, h) = clamp_size(work_area, (width * factor).ceil(), (height * factor).ceil());
-    let (x, y) = spot.map_or_else(|| bar_origin(work_area, w), |spot| spot_origin(spot, work_area, w, h));
-    ((x, y, w, h), bar_room_in_css(work_area, pixel_ratio, window_scale))
 }
 
 /// Where the bar was last put and how big it was: `(x, y, w, h)` in logical pixels.
@@ -477,14 +483,32 @@ mod tests {
     }
 
     #[test]
-    fn a_bar_page_asking_in_css_pixels_is_placed_and_told_its_room_in_css_pixels() {
+    fn a_bar_page_asking_in_css_pixels_sizes_and_gets_room_in_css_pixels() {
         let screen = Area { x: 0.0, y: 0.0, w: 1920.0, h: 1080.0, scale: 1.0 };
-        let (placement, room) = bar_placement(screen, None, 680.0, 137.0, Some(1.3), 1.0);
-        assert_eq!(placement, ((1920.0 - 884.0) / 2.0, GAP_BELOW_MENU_BAR, 884.0, 179.0));
-        assert_eq!(room, (1920.0 / 1.3, (1080.0 - GAP_BELOW_MENU_BAR) / 1.3));
-        let (normal, normal_room) = bar_placement(screen, None, 680.0, 137.0, Some(2.0), 2.0);
-        assert_eq!(normal, ((1920.0 - 680.0) / 2.0, GAP_BELOW_MENU_BAR, 680.0, 137.0));
-        assert_eq!(normal_room, bar_room(screen));
+        assert_eq!(bar_size_in_logical(680.0, 137.0, Some(1.3), 1.0), (884.0, 179.0));
+        assert_eq!(bar_room_in_css(screen, Some(1.3), 1.0), (1920.0 / 1.3, (1080.0 - GAP_BELOW_MENU_BAR) / 1.3));
+        assert_eq!(bar_size_in_logical(680.0, 137.0, Some(2.0), 2.0), (680.0, 137.0));
+        assert_eq!(bar_room_in_css(screen, Some(2.0), 2.0), bar_room(screen));
+    }
+
+    #[test]
+    fn a_ratio_stored_in_32_bit_precision_does_not_grow_the_bar() {
+        assert_eq!(bar_size_in_logical(680.0, 137.0, Some(1.2000000476837158), 1.2), (680.0, 137.0));
+    }
+
+    #[test]
+    fn a_scale_change_forgets_the_old_pixel_ratio_until_the_page_reports_again() {
+        let screen = Area { x: 0.0, y: 0.0, w: 1920.0, h: 1080.0, scale: 1.0 };
+        assert_eq!(bar_room_in_css(screen, Some(2.0), 1.0), (960.0, 532.0));
+        assert_eq!(bar_room_in_css(screen, None, 1.0), (1920.0, 1064.0));
+    }
+
+    #[test]
+    fn text_scaling_conversion_is_only_used_on_linux() {
+        assert_eq!(page_ratio(Some(1.3), true), Some(1.3));
+        assert_eq!(page_ratio(Some(1.3), false), None);
+        assert_eq!(page_ratio(Some(0.0), true), None);
+        assert_eq!(page_ratio(None, true), None);
     }
 
     #[test]

@@ -31,9 +31,9 @@ use crate::history::{History, HistoryEntry};
 use crate::key_hold::{self, KeyLine};
 use crate::keys::{self, key_variable, KeyVault, ServerVault, SystemVault};
 use crate::layout::{
-    area_of, bar_origin, bar_placement, bar_room_in_css, clamp_size, dragged, first_stop, mascot_area,
-    mascot_origin, mascot_shows, chip_placement, moved_to, spot_of, spot_origin, Area, Chip, Drag, MascotAway,
-    Placement, Spot, ToldRoom,
+    area_of, bar_origin, bar_room_in_css, bar_size_in_logical, clamp_size, dragged, first_stop, mascot_area,
+    mascot_origin, mascot_shows, chip_placement, moved_to, page_ratio, spot_of, spot_origin, Area, Chip, Drag,
+    MascotAway, Placement, Spot, ToldRoom,
 };
 use crate::login_env;
 use crate::login_item;
@@ -461,16 +461,11 @@ fn tell_room(app: &AppHandle) {
 /// Sizes and places the bar from the page's CSS pixels; returns the most room it has there in CSS pixels.
 #[tauri::command]
 fn place_bar(app: AppHandle, width: f64, height: f64, pixel_ratio: Option<f64>) -> Option<(f64, f64)> {
-    let ratio = pixel_ratio.filter(|ratio| ratio.is_finite() && *ratio > 0.0);
+    let ratio = page_ratio(pixel_ratio, cfg!(target_os = "linux"));
     *app.state::<Core>().pixel_ratio.lock().unwrap() = ratio;
     let bar = window(&app, BAR)?;
-    let core = app.state::<Core>();
-    let spot = *core.spot.lock().unwrap();
-    let area = bar_area(&bar, spot)?;
-    let (next, room) = bar_placement(area, spot, width, height, ratio, bar.scale_factor().unwrap_or(1.0));
-    move_bar(&bar, &core, next, area);
-    core.told_room.lock().unwrap().news(room); // the page reads it from this answer
-    Some(room)
+    let (width, height) = bar_size_in_logical(width, height, ratio, bar.scale_factor().unwrap_or(1.0));
+    place_bar_at(&app, width, height, ratio)
 }
 
 /// Sizes and places the bar at a size in logical pixels; returns the most room it has there in CSS pixels.
@@ -560,6 +555,7 @@ fn drag_bar(app: AppHandle, dx: f64, dy: f64) {
         return;
     };
     let areas = work_areas(&bar);
+    // WebKitGTK's screen coordinates are already desktop pixels at 1.3 text scaling; no CSS conversion is needed.
     let (dx, dy) = drag.travelled((dx, dy), pointer(&app), &areas);
     let spot = dragged(drag.from, dx, dy, &areas, w, h);
     *core.spot.lock().unwrap() = Some(spot);
@@ -2145,8 +2141,14 @@ fn build_overlay_windows(app: &AppHandle) -> tauri::Result<()> {
     let told = app.clone();
     bar.on_window_event(move |event| {
         use tauri::WindowEvent::{Moved, ScaleFactorChanged};
-        if matches!(event, Moved(_) | ScaleFactorChanged { .. }) {
-            tell_room(&told);
+        match event {
+            Moved(_) => tell_room(&told),
+            ScaleFactorChanged { .. } => {
+                // The page's last ratio belonged to the old screen; ignore it until the page reports again.
+                *told.state::<Core>().pixel_ratio.lock().unwrap() = None;
+                tell_room(&told);
+            }
+            _ => {}
         }
     });
     // Windows that only show something: they never take a click or the keyboard.
