@@ -20,6 +20,7 @@ import re
 import socket
 import subprocess
 import sys
+import threading
 import unicodedata
 from dataclasses import dataclass, replace
 from typing import Any, Callable, Mapping
@@ -417,8 +418,90 @@ def _presses(app: str, chord: str, rest: str, retry: bool) -> list[str]:
     return [*first, f"print({json.dumps(MARKER_PRESSED)})"]
 
 
-def _does(app: str, window: str, chord: str | None, observe: str, retry: bool) -> list[str]:
-    return [_look(app, window)] if chord is None else _presses(app, chord, f", window={window}{observe}", retry)
+_HISTORY = {"cmd+[": "Back", "cmd+]": "Forward"}
+
+
+def _mac_layout() -> str:
+    if sys.platform != "darwin" or threading.current_thread() is not threading.main_thread():
+        return ""
+    handles = _mac_cg_handles()
+    if not handles:
+        return ""
+    cf = handles["cf"]
+    carbon = ctypes.CDLL("/System/Library/Frameworks/Carbon.framework/Carbon")
+    carbon.TISCopyCurrentKeyboardLayoutInputSource.restype = ctypes.c_void_p
+    carbon.TISGetInputSourceProperty.restype = ctypes.c_void_p
+    carbon.TISGetInputSourceProperty.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+    key = ctypes.c_void_p.in_dll(carbon, "kTISPropertyInputSourceID")
+    source = carbon.TISCopyCurrentKeyboardLayoutInputSource()
+    if not source:
+        return ""
+    try:
+        layout = carbon.TISGetInputSourceProperty(source, key)
+        buf = ctypes.create_string_buffer(256)
+        if layout and cf.CFStringGetCString(layout, buf, len(buf), 0x08000100):
+            return buf.value.decode()
+        return ""
+    finally:
+        cf.CFRelease(source)
+
+
+def _menu_item(name: str, chord: str | None) -> str | None:
+    if chord not in _HISTORY or name.casefold() not in {"chrome", "google chrome"}:
+        return None
+    layouts = ("German", "French", "Spanish", "Spanish-ISO", "Italian")
+    return _HISTORY[chord] if _mac_layout() in {"com.apple.keylayout." + layout for layout in layouts} else None
+
+
+def _history_titles(title: str | None) -> tuple[str, ...]:
+    return (title, title + " - Google Chrome") if title else ()
+
+
+def _history(app: str, window: str, title: str | None, item: str) -> list[str]:
+    """History belongs to the active window. A visited page can have the same name as a command."""
+    names = _history_titles(title)
+    quoted = tuple(json.dumps(name, ensure_ascii=False) for name in names)
+    return [
+        f"browser = {app}",
+        f"ref = {window}",
+        'menu = browser.read(view="tree", menu_path=["History"], window=ref, full=True)',
+        "rows = [line.strip() for line in menu.text.split(chr(10))]",
+        f"names = {quoted!r}",
+        "suffix = ' (main, current, reports input, not expanded); window=' + str(ref)",
+        "sources = ['Window ' + str(ref) + ': ' + name + suffix for name in names]",
+        "reports = [line.partition(': ')[2] for line in rows if line.startswith('Reported input window:')]",
+        "scope = 'Scope: application menu.'",
+        "actions = rows[rows.index(scope)+1:] if rows.count(scope) == 1 else []",
+        f"label = 'menu item {item}, Shortcut: '",
+        "entries = [line.partition(' ') for line in actions]",
+        "keys = [(key, text[len(label):]) for key, _, text in entries if key.isdecimal() and text.startswith(label)]",
+        "keys = [(key, value[1:-1] if value.startswith(chr(34)) and value.endswith(chr(34)) else value) for key, value in keys]",
+        "items = [int(key) for key, value in keys if value[:-1] == '⌘']",
+        f"headings = [line for line in rows if line.startswith({('Window ', *_SUPPLEMENTS)!r})]",
+        "focused = [line for line in headings if any(flag in line.rsplit(chr(34), 1)[-1] for flag in ('current', 'reports input'))]",
+        "group = []",
+        "for key, _, text in entries:",
+        "    if text == 'menu item (disabled)':",
+        "        break",
+        "    group.append(key)",
+        "same = len(focused) == 1 and focused[0] in sources and all(r in ('unknown', str(ref)) for r in reports)",
+        "gaps = ('Directory partial:', 'Menu discovery partial:', 'Tree: diff', 'Tree: partial', 'Tree: unavailable',",
+        "        'Menu tree partial:', 'Application menu tree partial:', 'Window menu tree partial:')",
+        "complete = len(group) < len(entries) and not any(row.startswith(gaps) for row in rows)",
+        "if same and complete and len(items) == 1 and str(items[0]) in group:",
+        '    browser.element(items[0], window=ref).perform_action("AXPress")',
+        f"    print({json.dumps(MARKER_PRESSED)})",
+        "else:",
+        f"    print({json.dumps(ABORT_PREFIX + 'ambiguous')})",
+    ]
+
+
+def _does(app: str, window: str, chord: str | None, observe: str, retry: bool, menu: str | None, title: str | None) -> list[str]:
+    if chord is None:
+        return [_look(app, window)]
+    if menu is not None:
+        return _history(app, window, title, menu)
+    return _presses(app, chord, f", window={window}{observe}", retry)
 
 
 def _look(app: str, window: str) -> str:
@@ -429,8 +512,8 @@ def _indented(lines: list[str], indent: str) -> list[str]:
     return [indent + line for line in lines]
 
 
-def _reuse(target: Target, platform: str, chord: str, binding: tuple[int, int] | None) -> tuple[int, int] | None:
-    if platform == "darwin" and (target.mac_rows or normalize_chord(chord) in RISKY_CHORDS):
+def _reuse(target: Target, platform: str, chord: str, menu: str | None, binding: tuple[int, int] | None) -> tuple[int, int] | None:
+    if platform == "darwin" and (menu or target.mac_rows or normalize_chord(chord) in RISKY_CHORDS):
         return None
     return binding
 
@@ -441,6 +524,7 @@ def _build_every_app_code(
     title: str | None,
     *,
     mac_rows: tuple[bool, ...],
+    menu: str | None,
     visible_count: int | None = None,
     verify_tab_change: bool,
     retry: bool,
@@ -528,7 +612,7 @@ def _build_every_app_code(
         f"        print({json.dumps(ABORT_PREFIX)} + abort)",
         "    else:",
         "        t1 = time.perf_counter()",
-        *_indented(_does("computer.app(row.app_id)", "row.window_ref", chord, obs_arg, retry), " " * 8),
+        *_indented(_does("computer.app(row.app_id)", "row.window_ref", chord, obs_arg, retry, menu, title), " " * 8),
         "        input_ms = (time.perf_counter() - t1) * 1000.0",
         f"        print({json.dumps(BINDING_PREFIX)} + 'app_id=' + str(row.app_id) + ' window_ref=' + str(row.window_ref))",
     ]
@@ -617,9 +701,9 @@ def _root_title(quoted: str) -> str:
     return re.sub(r"[\x7f-\x9f\u2028\u2029]", lambda m: f"\\u{ord(m[0]):04x}", quoted)
 
 
-def _private_directory(app_name: str, title: str | None, single: bool) -> list[str]:
+def _private_directory(app_name: str, title: str | None, single: bool, history: bool) -> list[str]:
     """The driver can put a window name on its accessibility root or in its heading."""
-    names = (title, title.removesuffix(" - " + app_name)) if title else ()
+    names = _history_titles(title) if history else (title, title.removesuffix(" - " + app_name)) if title else ()
     quoted = tuple(json.dumps(name, ensure_ascii=False) for name in names)
     return [
         f"app = computer.app({json.dumps(app_name)})",
@@ -671,13 +755,15 @@ def _private_directory(app_name: str, title: str | None, single: bool) -> list[s
     ]
 
 
-def _build_one_app_code(app_name: str, chord: str | None, title: str | None, single: bool) -> str:
+def _build_one_app_code(app_name: str, chord: str | None, title: str | None, single: bool, menu: str | None) -> str:
     sends = [
         _look("app", "window"),
         f"print({json.dumps(BINDING_PREFIX + 'app_id=0 window_ref=')} + str(window))",
     ] if chord is None else [f"app.press_key({json.dumps(chord)}, window=window)"]
+    if menu is not None:
+        sends = _history("app", "window", title, menu)
     return "\n".join([
-        *_private_directory(app_name, title, single),
+        *_private_directory(app_name, title, single, menu is not None),
         *_indented(sends, "    "),
         f"    print({json.dumps(MARKER_SENT)})",
     ])
@@ -717,10 +803,10 @@ def _takes_shortcuts(app_name: str, command: Shortcut, platform: str, scope: Sco
 
 
 def _window_code(command: Shortcut, target: Target, title: str | None, platform: str, shared_app: str | None, cached: tuple[int, int] | None, *,
-                 surely: bool, skip_observe: bool) -> str:
+                 menu: str | None, surely: bool, skip_observe: bool) -> str:
     chord, retry = chord_of(command.keys[platform]), platform != "win32"
     if shared_app is not None:
-        return _build_one_app_code(shared_app, chord, title, target.visible_count == 1)
+        return _build_one_app_code(shared_app, chord, title, target.visible_count == 1, menu)
     if cached is not None:
         return _build_cached_every_app_code(
             target.listed_as,
@@ -737,6 +823,7 @@ def _window_code(command: Shortcut, target: Target, title: str | None, platform:
         chord,
         title,
         mac_rows=target.mac_rows,
+        menu=menu,
         visible_count=target.visible_count if platform == "darwin" else None,
         verify_tab_change=command.retitles,
         retry=retry,
@@ -814,9 +901,10 @@ def build_step(
     risky = _is_risky(chord)
     clean_title = target.clean_title
     shared_app = app_name if isinstance(scope, OneApp) else None
-    cached = _reuse(target, plat, chord, cached_binding) if chord is not None and shared_app is None else None
+    menu = _menu_item(app_name, chord)
+    cached = _reuse(target, plat, chord, menu, cached_binding) if chord is not None and shared_app is None else None
     skip_observe = chord is not None and shared_app is None and _leaves_out_the_read(skip_postwrite_observe)
-    code = _window_code(intent.command, target, clean_title, plat, shared_app, cached, surely=risky, skip_observe=skip_observe)
+    code = _window_code(intent.command, target, clean_title, plat, shared_app, cached, menu=menu, surely=risky, skip_observe=skip_observe)
 
     if not _only_to_the_app(code, scope):
         return None
@@ -846,9 +934,9 @@ def build_step(
         title=title,
         code=code,
         verified_summary=verified_summary,
-        sent_summary=_sent_summary(way, zh),
+        sent_summary=_sent_summary(way, zh, menu),
         dry_summary=dry_summary,
-        guide_summary=_guide_summary(title, way, zh),
+        guide_summary=_guide_summary(title, way, zh, menu),
         failed_summary=failed_summary,
         skipped_summary=skipped_summary,
         target=bound,
@@ -861,9 +949,11 @@ def build_step(
     return _with_wheel_look(step, way, shared_app)
 
 
-def _guide_summary(title: Message, way: Way, zh: bool) -> Message:
+def _guide_summary(title: Message, way: Way, zh: bool, menu: str | None) -> Message:
     chord = chord_of(way)
-    if chord is None:
+    if menu is not None:
+        message, chinese = Message("done.guideHistory", item=menu), f"在 History 菜单中选择 {menu}。"
+    elif chord is None:
         message, chinese = Message("done.guideWheel", title=title), f"用鼠标滚轮或触控板可{title}。"
     else:
         keys = shown_keys(chord)
@@ -871,8 +961,10 @@ def _guide_summary(title: Message, way: Way, zh: bool) -> Message:
     return message.worded(chinese) if zh else message
 
 
-def _sent_summary(way: Way, zh: bool) -> Message:
-    if isinstance(way, Wheel):
+def _sent_summary(way: Way, zh: bool, menu: str | None) -> Message:
+    if menu is not None:
+        message, chinese = Message("done.menuSent"), "已发送菜单命令。"
+    elif isinstance(way, Wheel):
         message, chinese = Message("done.notMoved"), "已发送滚动操作，无法确认页面是否移动。"
     else:
         message, chinese = Message("done.shortcutSent"), "已发送快捷键。"
