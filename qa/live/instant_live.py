@@ -37,6 +37,7 @@ class Shows(Protocol):
     def others(self) -> list[tuple]: ...
     def extra_rows(self) -> tuple[bool, ...]: ...
     def back_to_the_page(self, before: tuple[bool, ...]) -> None: ...
+    def close_others(self) -> None: ...
     def give_the_keyboard(self, control: str) -> None: ...
 
 
@@ -166,10 +167,15 @@ class Session:
             seen = current
         return seen
 
-    def say(self, step: Step) -> dict:
-        """Sends one command and says what came of it."""
+    def _prepare_browser(self, step: Step) -> None:
+        if step.alone:
+            self.browser.close_others()
         if step.keyboard_in:
             self.browser.give_the_keyboard(step.keyboard_in)
+
+    def say(self, step: Step) -> dict:
+        """Sends one command and says what came of it."""
+        self._prepare_browser(step)
         before, others, asked = self.browser.window(), self.browser.others(), len(self.model.requests)
         cleanup = step.opens_a_bubble and self.closes_small_windows
         extra = self.browser.extra_rows() if cleanup else ()

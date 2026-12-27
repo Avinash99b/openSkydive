@@ -13,7 +13,7 @@ import pytest
 
 pytest.importorskip("websockets")  # not in every environment that runs these tests
 from websockets.datastructures import Headers  # noqa: E402
-from websockets.exceptions import ConnectionClosedOK  # noqa: E402
+from websockets.exceptions import ConnectionClosedOK, WebSocketException  # noqa: E402
 from websockets.http11 import Response  # noqa: E402
 from websockets.sync.server import serve  # noqa: E402
 
@@ -139,6 +139,13 @@ class FakeChrome:
         self.asked.append((target["id"], method, params))
         if method == "Runtime.evaluate":
             return {"result": {"value": True}}
+        if method == "Browser.getWindowForTarget":
+            return {"windowId": target["window"]}
+        if method == "Page.close":
+            if self._never == "close":
+                raise WebSocketException("connection failed")
+            self.pages.remove(target)
+            raise WebSocketException("the page is gone")
         if method == "Page.navigate":
             target["title"] = params["url"].rsplit("/", 1)[1]
         if method == "Browser.close" and self._never != "quit":
@@ -220,12 +227,33 @@ def test_two_windows_open_and_the_second_has_a_way_back(monkeypatch):
                                 ("Before", "Input.dispatchMouseEvent", {"type": "mouseReleased", **click})]
     browser.give_the_keyboard("check box")
     assert chrome.asked[5:] == [("Before", "Runtime.evaluate", {"expression": 'give("check box")'})]
+    browser.close_others()
+    assert browser.others() == [] and browser.window().tabs == ("Before", "Three", "Two")
     with urllib.request.urlopen(second[-1]) as answer:
         assert "<title>Three</title>" in answer.read().decode() and answer.headers["Cache-Control"] == "no-store"
     with pytest.raises(urllib.error.HTTPError, match="404"):
         urllib.request.urlopen(second[-1] + "x")
     browser.close()
     assert chrome.killed == 11 and not chrome.profile.exists()
+
+
+@pytest.mark.parametrize("initially_unreadable", [True, False])
+def test_an_unreadable_tab_is_still_open(monkeypatch, initially_unreadable: bool) -> None:
+    chrome = FakeChrome(never="close")
+    browser, _ = opened(monkeypatch, chrome)
+    looks = chrome.looks
+
+    def incomplete() -> list[dict]:
+        if initially_unreadable or any(method == "Page.close" for _, method, _ in chrome.asked):
+            return [row for row in looks() if row["title"] != "Other"]
+        return looks()
+
+    monkeypatch.setattr(chrome, "looks", incomplete)
+    try:
+        with pytest.raises(SystemExit, match="the other window did not close"):
+            browser.close_others()
+    finally:
+        browser.close()
 
 
 @pytest.mark.parametrize("no_answer", (None, ConnectionClosedOK(None, None), TimeoutError()), ids=("answers", "is gone", "is slow"))
@@ -298,7 +326,7 @@ NO_BOOKMARK = "FAIL 'bookmark this page': Chrome quit with 0 bookmark(s) in its 
     ([], 1, 0, "", 0), (["next tab"], 1, 1, "", 1), (["next tab", "next tab", "paste"], 1, 3, "", 1),
     ([], 0, 1, NO_BOOKMARK, 1), (["paste"], 0, 2, NO_BOOKMARK, 1), (["bookmark this page"], 0, 1, NO_BOOKMARK, 1),
 ))
-@pytest.mark.parametrize("platform, closes", (("win32", False), ("darwin", True)))
+@pytest.mark.parametrize("platform, closes", (("win32", False), ("darwin", True), ("linux", True)))
 def test_the_script_opens_everything_and_closes_it_again(monkeypatch, tmp_path, capsys, failed, kept, count, said, code, platform, closes):
     parts = Parts(kept)
     monkeypatch.setattr(instant_browser.sys, "platform", platform)
@@ -312,7 +340,8 @@ def test_the_script_opens_everything_and_closes_it_again(monkeypatch, tmp_path, 
     assert parts.done == ["model", "film", "film starts", "browser ('--no-sandbox',)", "bridge", f"session {closes}", "said reset zoom",
                           "browser quits", "bridge closed", "browser closed", "model closed", "film saved as film.gif"]
     assert instant_browser.os.environ == {**parts.env, "OPENSKYDIVE_RUN_LOGS": str(out.resolve() / "logs")} and (out / "events.jsonl").exists()
-    assert capsys.readouterr().out == f"warm-up: PASS  1 'reset zoom' (act) 1.00 s: Zoomed.\n{said}{COUNT - count} of {COUNT} commands did what they say\n"
+    total = len(STEPS) + 2 if platform == "linux" else COUNT
+    assert capsys.readouterr().out == f"warm-up: PASS  1 'reset zoom' (act) 1.00 s: Zoomed.\n{said}{total - count} of {total} commands did what they say\n"
     assert instant_browser.main() == code  # into the same folder
 
 
