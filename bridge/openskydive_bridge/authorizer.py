@@ -370,6 +370,12 @@ def bridge_only_note(code: str) -> str | None:
     # code's own called ``keywords`` (a list of words to look for) does not reach them (review of #165).
     indirect = {_word(node) for node in nodes
                 if not (isinstance(node, ast.Name) and node.id == "keywords")} & _INDIRECT
+    # A direct key call with explicit options is independent of e.g. methodcaller("focus")
+    # elsewhere in the script. Let the file-name guard diagnose that focus change.
+    if "press_key" in words and (unread or indirect):
+        direct = {node.func for node in nodes if isinstance(node, ast.Call)}
+        if unread or any(_word(node) == "press_key" and node not in direct for node in nodes):
+            return SPELL_OUT_NOTE
     if words & _TAKES_BRIDGE_ONLY and (unread or indirect):
         return SPELL_OUT_NOTE
     return None
@@ -408,6 +414,25 @@ def agreed_click(code: str) -> tuple[str | int, float, float, int] | None:
                     and isinstance(window, int) and not isinstance(window, bool)):
                 return app, float(x), float(y), window
     return None
+
+
+def quick_window_key(code: str) -> bool:
+    """Only the bridge-generated, window-addressed form may omit a post-key picture."""
+    try:
+        tree = ast.parse(code)
+    except (SyntaxError, ValueError):
+        return False
+    match tree.body:
+        case [ast.Expr(value=ast.Call(
+                func=ast.Attribute(value=ast.Call(
+                    func=ast.Attribute(value=ast.Name(id="computer"), attr="app"),
+                    args=[ast.Constant(value=app)], keywords=[]), attr="press_key"),
+                args=[ast.Constant(value=key)],
+                keywords=[ast.keyword(arg="window", value=ast.Constant(value=window)),
+                          ast.keyword(arg="observe", value=ast.Constant(value="none"))]))]:
+            return (type(app) in (str, int) and type(window) is int and window >= 0
+                    and isinstance(key, str) and key.lower() in ("ctrl+s", "return", "enter"))
+    return False
 
 
 def quick_element_click(code: str) -> bool:
@@ -628,9 +653,9 @@ class Authorizer:
         instruction (``revoke_all``), the caller's ``revoke``, and the task. ``probe`` only asks the gate whether the code could run at all
         (mode and scope), without asking you, waiting, or noting anything.
 
-        ``quick`` is run_plan's word that it wrote this click itself, whose picture nobody looks at: only
-        ``quick_element_click`` may then say observe= or settle=. It changes nothing else: the step is judged, asked about
-        and noted as any other.
+        ``quick`` is run_plan's word that it wrote this click or key itself, whose picture nobody looks at: only
+        ``quick_element_click`` or ``quick_window_key`` may then use the corresponding bridge-only option.
+        The step is judged, asked about and noted as any other.
 
         ``preview`` (with ``screen_text``, the text read from the window, and ``target``, the
         assistant's own words for what it clicks) is shown with the question, apart from it. A question
@@ -665,11 +690,11 @@ class Authorizer:
             always_ask, title = True, question
         if self.save and (why := self.save.refusal(code)):
             return why
-        own = repeat is not None or bridge_owned or (quick and quick_element_click(code))
+        own = repeat is not None or bridge_owned or (quick and (quick_element_click(code) or quick_window_key(code)))
         bridge_only = None if own else bridge_only_note(code)
         if bridge_only is not None:
             # Only openSkydive's own calls may say observe= or settle=: the repeated clicking's clicks
-            # (``agreed_click``), Instant's steps, and run_plan's quick clicks.
+            # (``agreed_click``), Instant's steps, and run_plan's quick clicks and keys.
             return bridge_only
         self.under_way = False  # a call that asks comes after the end of the one before it
         withdrawn = self._confirmations.withdrawals  # a new instruction from here on: this call was planned before it
