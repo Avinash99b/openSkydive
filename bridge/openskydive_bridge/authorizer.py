@@ -48,7 +48,7 @@ from .quoted_text import unquoted
 from .redact import Redactor
 from .run import Run
 from .app_bindings import bound_apps
-from .app_names import AppNames
+from .app_names import AppNames, Listed
 from .runs_commands import TYPES, Apps, CommandInput, Found, Reader, _only_reads, _shown, _straight
 
 YOU_MOVED = Message("paused.byHands")
@@ -155,6 +155,14 @@ def _lists_apps(code: str) -> bool:
         return False
     return any(isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
                and node.func.attr == "list_apps" for node in ast.walk(tree))
+
+
+def not_in_front_note(bound: int | str) -> str:
+    """What the model is told when the window of the app its code binds (``computer.app(bound)``) stayed where it was. It
+    names the app only as that code does, and comes after the result: how a result begins says whether its step failed."""
+    return (f"The window of computer.app({bound!r}) was not brought to the front: it may still be behind another window. "
+            "This is only about which window the user sees; the result above stands. Do not say the window is in front "
+            "unless a result shows it.")
 
 
 NOT_RUN = {
@@ -575,6 +583,7 @@ class Authorizer:
         # The driver session (AppNames.session), when the step last allowed lists the apps: its result is read for them.
         self._listing: int | None = None
         self._shown: str | None = None  # the app last brought forward, its name with case ignored
+        self._not_in_front: dict[int | str, str] = {}  # the apps that stayed behind, and the step of each (``not_in_front``)
         self._commands = (CommandInput(runs_commands, self.scrub, lambda number: self._labels.words(number))
                           if runs_commands is not None else None)
         self.keep_names_of(self._labels, self._apps)
@@ -1169,9 +1178,11 @@ class Authorizer:
             name = bound
         else:
             return None
-        if self._gate.check("", f"computer.app({name!r}).read()") is not Decision.ALLOW:
-            return None  # in Private mode, by its name only the shared app
-        return name, titles
+        return (name, titles) if self._in_scope(name) else None
+
+    def _in_scope(self, name: str) -> bool:
+        """Whether a look may reach this app: in Private mode, by its name only the shared one."""
+        return self._gate.check("", f"computer.app({name!r}).read()") is Decision.ALLOW
 
     def app_name_of(self, code: str) -> str | None:
         """The name of the app the code binds first, by which another driver process finds it too."""
@@ -1187,13 +1198,36 @@ class Authorizer:
         brought back at once where it can be: the step itself is then stopped by ``before_dispatch``."""
         if self._show is None:
             return
-        app = self._app_of(code)
-        if app is None or app[0].casefold() == self._shown:
+        bound, held = _bound_app(code), self.holds
+        if bound is None:
             return
-        held, user_unread = self.holds, self._user_app is None
+        self._not_in_front.pop(bound, None)
+        app = self._app_of(code)
+        name = app[0] if app is not None else None
+        if name is not None and name.casefold() == self._shown:
+            return
+        shown = app is not None and await self._bring_forward(app, held)
+        if not shown and not self._will_not_run(held) and not self._has_window(bound):
+            # The model has the app from elsewhere (``list_windows``), or it had no window when it was listed.
+            entry = await self._look_up(bound)
+            if (not self._will_not_run(held) and entry is not None and self._in_scope(entry[0])
+                    and (entry[2] or app is None and entry[2] is None)):
+                name = name or entry[0]
+                shown = await self._bring_forward(entry[:2], held)
+        else:
+            entry = self._listed_app(bound)
+        if self._will_not_run(held):
+            return
+        if shown:
+            self._shown = name.casefold()  # as the next step's ``_app_of`` names it
+            return
+        log.info("Could not bring the task's app forward (it may not be running yet)")
+        if entry[2] if entry is not None else isinstance(bound, int) and self._may_list():
+            self._not_in_front[bound] = code
 
-        def wanted() -> bool:
-            return self.holds == held and self._arbiter.free and self._confirmations.withdrawals == self._admission[1]
+    async def _bring_forward(self, app: tuple[str, tuple[str, ...]], held: int) -> bool:
+        """Whether this app, by its name and window titles, is in front now and the step still runs."""
+        user_unread = self._user_app is None
 
         def bring(wanted: Wanted) -> tuple[int | None, bool, int | None]:
             user = self._front() if user_unread else None  # your app, before the agent brought any forward
@@ -1201,22 +1235,57 @@ class Authorizer:
             return user, shown, self._front() if shown else None
 
         try:
-            user, shown, left = await while_wanted(bring, wanted)
+            user, shown, left = await while_wanted(bring, lambda: not self._will_not_run(held))
         except Exception:  # noqa: BLE001 - showing is a courtesy: a failure never stops the step
             log.warning("Bringing the task's app forward failed", exc_info=True)
             user, shown, left = None, False, None
         if user_unread and self._user_app is None:
             self._user_app = user
-        if not wanted():
+        if self._will_not_run(held):
             # The step will not run. Your app comes back as at a Pause: not when your hands paused it (you are at
             # the desk, in the app you chose), and only if the app in front is still the one just brought there.
             if shown and self._arbiter.holder != "user_input":
                 await asyncio.to_thread(self._take_back, left)
-            return
-        if shown:
-            self._shown = app[0].casefold()
-        else:
-            log.info("Could not bring the task's app forward (it may not be running yet)")
+            return False
+        return shown
+
+    def _listed_app(self, bound: int | str, listed: Mapping[int, Listed] | None = None) -> Listed | None:
+        """The app this number, name or id stands for in ``listed``, or in the last app list."""
+        listed = self._apps.listed if listed is None else listed
+        if isinstance(bound, int):
+            return listed.get(bound)
+        names = {name.casefold() for name in (bound, self._apps.of(bound)) if name}
+        return next((app for app in listed.values() if app[0].casefold() in names), None)
+
+    def _has_window(self, bound: int | str) -> bool:
+        """Whether the last app list showed this app with a window."""
+        app = self._listed_app(bound)
+        return app is not None and bool(app[2])
+
+    def _may_list(self) -> bool:
+        return self._gate.check("", LIST_APPS) is Decision.ALLOW  # not in Private mode
+
+    async def _look_up(self, bound: int | str) -> Listed | None:
+        """The app as a new list of the apps shows it, or as the last one did when none can be made. A number counts only
+        while it is the app the model was told of (``_list_again``)."""
+        if not self._may_list():
+            return self._listed_app(bound)
+        if isinstance(bound, int):
+            await self._list_again({bound})
+            return self._listed_app(bound)
+        text = await self._looked(LIST_APPS)
+        return self._listed_app(bound, None if text is None else _apps_in(text))
+
+    def _will_not_run(self, held: int) -> bool:
+        """Whether the admitted step was paused, stopped or given a new instruction since ``held``."""
+        return self.holds != held or not self._arbiter.free or self._confirmations.withdrawals != self._admission[1]
+
+    def not_in_front(self, code: str | None = None) -> str | None:
+        """What the model is told, once and with the step's result, when the app it acts on is not in front as in Act mode
+        it should be; None when it is, or is not open yet. ``code``: the step the result is of, as a step that never ran
+        left its words behind; None for a whole plan."""
+        behind, self._not_in_front = self._not_in_front, {}
+        return "\n".join(not_in_front_note(bound) for bound, step in behind.items() if code in (None, step)) or None
 
     def _take_back(self, left: int | None) -> None:
         app = self._user_app
