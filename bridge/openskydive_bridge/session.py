@@ -35,7 +35,7 @@ from .keys import READY_TIMEOUT
 from .openjiuwen_shapes import AgentFailed
 from .plan_access import PlanAccess
 from .protocol import Command, Event, StepAnswer
-from . import commands, instant as instant_mod, live_openai, voice_screen
+from . import commands, instant as instant_mod, live_openai, voice_screen, weather
 from .instant import CachedWindowBinding, InstantStep, InstantTiming, Target, TargetReader
 from .aimed_agent import agent_for
 from .instant_agent import InstantAgent, LeftToTheAgent, Reobserve
@@ -292,6 +292,7 @@ class Session:
         self._instant = instant and driving is not None and instant_target is not None
         self._answers = instant
         self._open_page: Callable[[str], bool] | None = None
+        self._weather: weather.Weather | None = None
         self._output: Callable[[], Sound] | None = None
         self._instant_target = instant_target
         self._instant_focus = instant_focus
@@ -453,7 +454,7 @@ class Session:
 
         first = answer()
         if first is None:
-            return False
+            return await self._forecast(command, language)
 
         async def deliver() -> Message:
             await self._arbiter.admit()
@@ -468,7 +469,7 @@ class Session:
             self._open_page = opener
 
     async def _website(self, command: Command) -> bool:
-        if self._background or self._open_page is None or not self._local_change_allowed() or self._follows_the_model(command):
+        if self._open_page is None or not self._remote_request_allowed(command):
             return False
         page = instant_mod.website(command.text, _language_name(command))
         if page is None:
@@ -479,6 +480,34 @@ class Session:
 
     def _preview(self) -> CommandPreview:
         return CommandPreview(self._mode, self._arbiter.admit)
+
+    def use_weather(self, service: weather.Weather | None) -> None:
+        self._weather = service
+
+    def _remote_request_allowed(self, command: Command) -> bool:
+        return not self._background and self._local_change_allowed() and not self._follows_the_model(command)
+
+    async def _forecast(self, command: Command, language: str | None) -> bool:
+        service = self._weather
+        if service is None or not self._remote_request_allowed(command):
+            return False
+        city = weather.asked(instant_mod.whole_command(command.text) or "")
+        if city is None:
+            return False
+        chinese = instant_mod.answer_in_chinese(command.text, language)
+        mode = self._mode
+
+        async def deliver() -> Message:
+            await self._arbiter.admit()
+            if not self._local_change_allowed() or service is not self._weather:
+                return Message("done.interrupted")
+            if mode != "act":
+                return weather.preview(city, chinese)
+            return await service.report(city, chinese)
+
+        self._last_without_model = self._last_answered = command.task
+        await self._run_local(command, LocalAgent(deliver))
+        return True
 
     def use_output(self, output: Callable[[], Sound] | None) -> None:
         if self._answers:
