@@ -30,6 +30,7 @@ This page describes what openSkydive sends, to whom, and what it keeps on your c
   For this, on Windows openSkydive also looks the named app up in the Start menu's list when no open window is its own.
   The installed apps that have its name in theirs ("Calculator (Beta)" for "Calculator") are not sent to the model, but the driver's
   own log, described below, keeps their names.
+  On Windows the driver keeps the installed apps' names, ids and program paths in memory for 60 seconds. They are not sent.
   To tell which apps are closed, openSkydive reads the names and program paths of the processes that run on your
   computer: on Windows when a spoken request names an app that has no open window, on Linux each time it lists the apps, in every task and also with
   `OPENSKYDIVE_OPEN_FIRST=0`. On Linux it also reads their environment, and keeps only the variable that names the menu
