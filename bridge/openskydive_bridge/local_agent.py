@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from typing import ParamSpec, TypeVar
 
 from .agent_port import Authorize, OnEvent
+from .commands.media import Media, MediaError, Request
 from .commands.sound import NEAR, Change, Level, NoSound, Sound, stayed
 from .commands.websites import Page
 from .driver import plain_failure
@@ -150,3 +151,36 @@ class BrowserAgent(LocalAgent):
         except OSError as error:
             raise AgentFailed(Message("failed.instantFailed", title=page.title)) from error
         raise AgentFailed(Message("failed.instantFailed", title=page.title))
+
+
+class PreviewAgent(LocalAgent):
+    _preview: CommandPreview
+
+    def aloud(self, answer: str, failure: str) -> str:
+        return failure or (answer if self._preview.mode in ("guide", "dry") else "")
+
+
+class MediaAgent(PreviewAgent):
+    def __init__(self, request: Request, player: Media, epoch: Callable[[], int | None], preview: CommandPreview) -> None:
+        self._request, self._player, self._epoch, self._preview = request, player, epoch, preview
+
+    async def run(self, query: str, conversation_id: str, on_event: OnEvent, authorize: Authorize) -> str:
+        request = self._request
+        if (preview := await self._preview.before(request.title, request.chinese)) is not None:
+            return preview
+        if (note := await authorize(str(request.title), "")) is not None:
+            return note
+        epoch = self._epoch()
+        if epoch is None:
+            return Message("done.interrupted")
+        on_event("acted", {})
+        return await self._send(epoch)
+
+    async def _send(self, epoch: int) -> str:
+        try:
+            confirmed = await asyncio.to_thread(self._player.ask, self._request.wish, lambda: self._epoch() == epoch)
+        except MediaError as error:
+            raise AgentFailed(Message("failed.instantUnsure", title=self._request.title)) from error
+        if not confirmed:
+            raise AgentFailed(Message("failed.instantFailed", title=self._request.title))
+        return self._request.result
