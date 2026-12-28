@@ -389,6 +389,7 @@ class Session:
         try:
             if command.type == "private_mode":
                 self._private = True
+                self._stop_scrolling_for_privacy(True)
                 if self._driver is not None and self._authorize is not None and self._authorize.ask_first is not None:
                     self._authorize.ask_first.without_model()
                 if self._brain_must_stop():
@@ -977,6 +978,9 @@ class Session:
             return None
         return (step, lookup_ms, build_ms)
 
+    def _scrolling(self) -> bool:
+        return isinstance(self._instant_agent, InstantAgent) and self._instant_agent.scrolling
+
     async def _ready_for(self, step: InstantStep, current: Target | None) -> str | None:
         """Why the step may not go to the window found just before it, or None once that window is in front of its small one."""
         changed = instant_mod.target_matches(step.target, current, self._scope)
@@ -986,6 +990,11 @@ class Session:
             return self._changed_window(step, current, changed)
         if current.small_window is None:
             return None
+        return await self._covered_window(step, current)
+
+    async def _covered_window(self, step: InstantStep, current: Target) -> str | None:
+        if self._scrolling():
+            return Message("done.notInFront")
         if step.aim is not None:
             return LeftToTheAgent("done.notInFront")
         show, held = self._show, self._arbiter.epoch
@@ -1110,6 +1119,12 @@ class Session:
         if self._desktop_timers and timers.reminder(now_said(command.text.strip())):
             self._run.say("steer", state="not_taken")
             return False
+        if self._scrolling():
+            taken = self._arbiter.signal(new_instruction(command.text))
+            if taken and not self._instant_agent.scroll_current():
+                self._confirmations.withdraw()
+            self._run.say("steer", state="taken" if taken else "not_taken")
+            return taken
         instruction = self._scope.instructions(_with_notes(command, command.text, self._scope))
         if self._arbiter.signal(new_instruction(instruction)):
             self._confirmations.withdraw()
@@ -1313,6 +1328,14 @@ class Session:
         if self.live is not None and self.live.on:
             await self.live.turn_off(device_failure(command.said("reason"), command.fields.get("denied")))
 
+    def _bind_scroll_check(self, authorize: Authorizer) -> None:
+        if isinstance(self._instant_agent, InstantAgent):
+            authorize.dispatch_allowed = self._instant_agent.scroll_current
+
+    def _stop_scrolling_for_privacy(self, on: bool) -> None:
+        if on and isinstance(self._instant_agent, InstantAgent):
+            self._instant_agent.stop_scrolling()
+
     async def _private_mode(self, command: Command) -> None:
         """The app's core says Private mode was chosen or left while this bridge runs: cloud voice goes off at once,
         and so does a realtime brain. Its run ends now with why, and this bridge asks it nothing more (the core starts
@@ -1320,6 +1343,7 @@ class Session:
         self._clear_instant_cache()
         self._forget_typing()
         self._privacy_changes += int(command.on)
+        self._stop_scrolling_for_privacy(command.on)
         self._private = command.on or any(ahead.command.type == "private_mode" for ahead in self._ahead)
         if command.on and self.live is not None and self.live.on:
             await self.live.turn_off(PRIVATE_REFUSAL)
@@ -1889,6 +1913,7 @@ class Session:
         self._requests = [asked_for]
         self._asked_for = asked_for  # the user's own words: what is said about this task is in their language
         self._authorize = authorize
+        self._bind_scroll_check(authorize)
         authorize.undo = self._undo_for(agent)
         if self._mode == "act":
             authorize.ask_first = self._ask_first(self._conversations[task], asked_for, authorize)
