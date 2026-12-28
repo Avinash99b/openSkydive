@@ -13,7 +13,7 @@ if sys.platform == "win32":
 
 
 def _find(app: CDispatch, folder: str) -> list[CDispatch]:
-    return [window.Document for window in app.Windows()
+    return [window for window in app.Windows()
              if Path(window.FullName).name.casefold() == "explorer.exe" and window.Document.Folder.Self.Path == folder]
 
 
@@ -29,14 +29,26 @@ def show(app: CDispatch, image: Path, permit: Callable[[str], bool]) -> bool:
         time.sleep(0.04)
     if len(views) != 1:
         return False
-    return _select(views[0], image, permit, deadline)
+    return _refresh(views[0], image, permit, deadline)
+
+
+def _refresh(window: CDispatch, image: Path, permit: Callable[[str], bool], deadline: float) -> bool:
+    folder = str(image.parent)
+    if not permit("refresh") or window.Document.Folder.Self.Path != folder or time.monotonic() >= deadline:
+        return False
+    window.Refresh()
+    while window.Busy:
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.04)
+    return _select(window.Document, image, permit, deadline)
 
 
 def _select(view: CDispatch, image: Path, permit: Callable[[str], bool], deadline: float) -> bool:
     item = view.Folder.ParseName(image.name)
     if item is None or item.Path != str(image) or not permit("select"):
         return False
-    if view.Folder.Self.Path != str(image.parent):
+    if view.Folder.Self.Path != str(image.parent) or time.monotonic() >= deadline:
         return False
     view.SelectItem(item, 29)
     return _confirmed(view, image, deadline)
@@ -45,7 +57,8 @@ def _select(view: CDispatch, image: Path, permit: Callable[[str], bool], deadlin
 def _confirmed(view: CDispatch, image: Path, deadline: float) -> bool:
     while view.Folder.Self.Path == str(image.parent):
         selected = view.SelectedItems()
-        if selected.Count == 1 and selected.Item(0).Path == str(image):
+        item = selected.Item(0) if selected.Count == 1 else None
+        if item is not None and item.Path == str(image):
             return True
         if time.monotonic() >= deadline:
             return False
