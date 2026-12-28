@@ -235,3 +235,17 @@ jobs:
             --setenv=GITHUB_ACTIONS="$GITHUB_ACTIONS" --setenv=RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" \
             --setenv=GITHUB_EVENT_NAME="$GITHUB_EVENT_NAME" --setenv=DESKTOP_LANGUAGE="$DESKTOP_LANGUAGE" \
             /usr/bin/xvfb-run -a "$(command -v python)" -m pytest -q -s tests/live_linux_lock.py
+
+  windows-switch:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: windows-latest
+    timeout-minutes: 10
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
+      - run: scripts\setup-agent.ps1 -CuDir "$env:RUNNER_TEMP\computer-use"
+      - run: bridge\.venv\Scripts\python.exe -m pytest -q -s --log-level=INFO bridge/tests/live_windows_switch.py
