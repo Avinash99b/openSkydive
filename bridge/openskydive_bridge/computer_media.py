@@ -12,6 +12,7 @@ from pathlib import Path
 from .commands.media import Media, MediaError, Wish
 
 TAKES_WITHIN_S = 2.0
+POWERSHELL_WITHIN_S = 4.0  # its first start on a slow machine takes almost three seconds
 MAX_PLAYERS = 4
 
 
@@ -32,6 +33,26 @@ def settled(look: Callable[[], bool]) -> bool:
             return False
         time.sleep(0.0625)
     return True
+
+
+def confirmed(change: Callable[[Callable[[], bool]], bool], allowed: Callable[[], bool]) -> bool:
+    """Whether the change happened. TimeoutError: it was sent, which is after the change asked for permission, and nothing confirms it."""
+    sent = False
+
+    def may_send() -> bool:
+        nonlocal sent
+        sent = allowed()
+        return sent
+
+    try:
+        done = change(may_send)
+    except (OSError, subprocess.SubprocessError, MediaError, ValueError) as error:
+        if sent:
+            raise TimeoutError("sent, and nothing confirms it") from error
+        return False
+    if sent and not done:
+        raise TimeoutError("sent, and nothing confirms it")
+    return done
 
 
 _PLAYER = "org.mpris.MediaPlayer2"
@@ -136,11 +157,23 @@ def windows_reply(command: list[str], allowed: Callable[[], bool]) -> bool:
         raise MediaError("Windows media session unavailable") from error
 
 
+def powershell(script: str) -> list[str]:
+    program = Path(environ.get("SystemRoot", r"C:\Windows")) / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"
+    return [str(program), "-NoProfile", "-NonInteractive", "-Command", script]
+
+
+def windows_says(script: str) -> str:
+    try:
+        return subprocess.run(powershell(script), stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=POWERSHELL_WITHIN_S,
+                              check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout.strip()
+    except (OSError, subprocess.SubprocessError) as error:
+        raise MediaError(f"powershell: {type(error).__name__}") from error
+
+
 class WindowsMedia:
     def ask(self, wish: Wish, allowed: Callable[[], bool]) -> bool:
-        powershell = Path(environ.get("SystemRoot", r"C:\Windows")) / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"
         script = f"$method = '{_WINDOWS_METHOD[wish]}'; $wanted = '{_STATE.get(wish, '')}'\n{_ASK_WINDOWS}"
-        return allowed() and windows_reply([str(powershell), "-NoProfile", "-NonInteractive", "-Command", script], allowed)
+        return allowed() and windows_reply(powershell(script), allowed)
 
 
 def computer_media(platform: str) -> Media | None:
