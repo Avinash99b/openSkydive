@@ -45,6 +45,7 @@ jobs:
       - run: python -m pytest -q -s tests/live_switch.py
       - run: python -m pytest -q -s tests/live_mac_theme.py
       - run: ../scripts/build-screen-stream.sh
+      - run: python -m pytest -q -s tests/live_hide.py
       - run: DESKTOP_LANGUAGE=en python -m pytest -q -s tests/live_mac_capture.py
       - run: DESKTOP_LANGUAGE=zh python -m pytest -q -s tests/live_mac_capture.py
       - run: python -m pytest -q -s tests/live_mac_playback.py
