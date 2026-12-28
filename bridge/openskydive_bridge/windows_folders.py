@@ -1,7 +1,11 @@
 """Look up Windows known folders and select a file without opening it."""
 
 import ctypes
+import os
 import stat
+import subprocess
+import sys
+import threading
 from collections.abc import Callable
 from pathlib import Path
 from uuid import UUID
@@ -47,3 +51,24 @@ def select_item(path: Path, allowed: Callable[[], bool]) -> bool:
         if item.value:
             ole.CoTaskMemFree(item)
         ole.CoUninitialize()
+
+
+def select_screenshot(path: Path, allowed: Callable[[], bool]) -> bool:
+    if not allowed():
+        return False
+    command = [sys.executable, "-I", str(Path(__file__).with_name("explorer_selection.py"))]
+    with subprocess.Popen(command, env=dict(os.environ, OPENSKYDIVE_IMAGE=str(path)), stdin=subprocess.PIPE,
+                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)) as task:
+        deadline = threading.Timer(2.9, task.kill)
+        deadline.start()
+        try:
+            assert task.stdin is not None and task.stdout is not None
+            for stage in (b"open", b"select"):
+                if task.stdout.readline().strip() != stage or not allowed():
+                    task.kill()
+                    return False
+                task.stdin.write(b"go\n")
+                task.stdin.flush()
+            return task.wait() == 0
+        finally:
+            deadline.cancel()
