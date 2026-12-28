@@ -104,6 +104,7 @@ struct Core {
     /// Step id to the client that sent the step, until the bridge answers it.
     pending_steps: Mutex<HashMap<String, Reply>>,
     mcp_file: PathBuf,
+    timers_file: String,
     /// Where the bar was last put and the scale of that screen, so an unchanged size never touches the window.
     placed: Mutex<Option<(Placement, f64)>>,
     told_room: Mutex<ToldRoom>,
@@ -198,6 +199,15 @@ fn configured_task_key(settings: &Settings) -> Option<&'static str> {
     key_variable(&settings.model.provider)
 }
 
+fn schedule_path(data: &std::path::Path) -> Option<String> {
+    std::path::absolute(data.join("timers.json")).ok()?.into_os_string().into_string().ok()
+}
+
+fn desktop_environment(invocation: &mut Invocation, timers: &str) {
+    invocation.env.push(("OPENSKYDIVE_BAR".into(), "1".into()));
+    invocation.env.push(("OPENSKYDIVE_TIMERS_FILE".into(), timers.into()));
+}
+
 fn bridge_invocation(app: &AppHandle) -> Invocation {
     let settings = app.state::<Core>().in_force.get();
     let dir = bridge_dir(app.path().resource_dir().ok());
@@ -212,7 +222,7 @@ fn bridge_invocation(app: &AppHandle) -> Invocation {
     for name in task_key.into_iter().chain(preview.then_some("OPENAI_API_KEY")) {
         invocation.env.extend(server_vault(&settings, None).given(name));
     }
-    invocation.env.push(("OPENSKYDIVE_BAR".into(), "1".into()));
+    desktop_environment(&mut invocation, &app.state::<Core>().timers_file);
     invocation.env.extend(settings.address_env(&login_env::lookup));
     invocation.env.extend(crate::brain::credentials(&settings, &key_lookup(&login_env::lookup, &SystemVault)));
     invocation.env.extend(voice_setup::credentials(&settings, &login_env::lookup, &SystemVault));
@@ -2122,6 +2132,16 @@ fn build_mascot_menu(app: &AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
+fn build_desktop(app: &AppHandle, timers: Option<String>) -> tauri::Result<()> {
+    build_overlay_windows(app)?;
+    if let Some(path) = timers {
+        crate::alarm_window::start(app, PathBuf::from(path))?;
+    } else {
+        eprintln!("openSkydive: timers are unavailable because the profile path cannot be passed to the bridge");
+    }
+    build_tray(app)
+}
+
 fn build_overlay_windows(app: &AppHandle) -> tauri::Result<()> {
     let bar = WebviewWindowBuilder::new(app, BAR, WebviewUrl::App("index.html?view=bar".into()))
         .title("openSkydive")
@@ -2947,6 +2967,7 @@ pub fn run() {
             store.move_work_in_background();
             store.note_unnamed_entry(&login_env::lookup);
             let in_force = InForce::new(store.load());
+            let timers = schedule_path(&data);
             app.manage(Core {
                 agent,
                 commands: Mutex::new(commands),
@@ -2985,13 +3006,13 @@ pub fn run() {
                 installer: Installer::default(),
                 ready_update: Mutex::new(None),
                 update_nudge: nudge,
+                timers_file: timers.clone().unwrap_or_default(),
                 mcp_file: std::env::var_os("OPENSKYDIVE_MCP_FILE")
                     .map(PathBuf::from)
                     .unwrap_or(data.join("mcp.json")),
                 marks: Mutex::new(Marks::default()),
             });
-            build_overlay_windows(&handle)?;
-            build_tray(&handle)?;
+            build_desktop(&handle, timers)?;
             let settings = handle.state::<Core>().store.load();
             bind_shortcuts(&handle, &settings);
             set_remote(&handle, settings.mcp_enabled);
@@ -3092,6 +3113,8 @@ pub fn run() {
             crate::voice::voice_status,
             crate::voice::voice_start,
             crate::voice::voice_stop,
+            crate::alarm_window::ringing,
+            crate::alarm_window::answer_alarm,
         ])
         .build(context)
         .expect("openSkydive failed to start")
@@ -3204,6 +3227,45 @@ mod tests {
         let alpha = |x: usize, y: usize| rgba[(y * w + x) * 4 + 3];
         let corners = [alpha(0, 0), alpha(w - 1, 0), alpha(0, h - 1), alpha(w - 1, h - 1)];
         (corners.into_iter().max().unwrap(), rgba.chunks(4).any(|pixel| pixel[3] == 255))
+    }
+
+    #[test]
+    fn desktop_schedule_is_absolute_when_the_bridge_changes_directory() {
+        let path = schedule_path(std::path::Path::new("profile")).unwrap();
+        let mut invocation = invocation_for(&Settings::default(), std::path::Path::new("bridge"), false, false);
+        desktop_environment(&mut invocation, &path);
+        let variable = invocation.env.iter().find(|(k, _)| k == "OPENSKYDIVE_TIMERS_FILE").unwrap();
+        assert_eq!(invocation.cwd.join(&variable.1), std::env::current_dir().unwrap().join("profile/timers.json"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn desktop_schedule_disables_timers_for_an_unrepresentable_folder() {
+        use std::os::unix::ffi::OsStrExt;
+        let home = std::path::Path::new(std::ffi::OsStr::from_bytes(b"/profile/\xff"));
+        assert!(schedule_path(home).is_none());
+    }
+
+    #[test]
+    fn desktop_schedule_and_bridge_share_the_local_data_folder() {
+        let home = tempfile::tempdir().unwrap();
+        let data = home.path().join("我的 timers");
+        std::fs::create_dir(&data).unwrap();
+        let path = data.join("timers.json");
+        let mut invocation = invocation_for(&Settings::default(), home.path(), false, false);
+        desktop_environment(&mut invocation, path.to_str().unwrap());
+        let variable = |key: &str| invocation.env.iter().find(|(k, _)| k == key).unwrap().1.clone();
+        assert_eq!(variable("OPENSKYDIVE_BAR"), "1");
+        let bridge = PathBuf::from(variable("OPENSKYDIVE_TIMERS_FILE"));
+        assert_eq!(bridge, path);
+        std::fs::write(&bridge, r#"{"version":1,"timers":[{"id":"a","kind":"timer","due":1}]}"#).unwrap();
+        let mut alarm = crate::timers::display::Alarm::new(path);
+        assert!(alarm.look(&crate::timers::Now::read().unwrap()));
+        let shown = serde_json::to_value(alarm.shown()).unwrap();
+        assert_eq!(shown["rings"][0]["late"], true);
+        assert_eq!(shown["rings"][0]["id"], "a");
+        alarm.answer(crate::timers::display::Answer::Stop, 1, &crate::timers::Now::read().unwrap()).unwrap();
+        assert!(!bridge.exists());
     }
 
     #[test]
