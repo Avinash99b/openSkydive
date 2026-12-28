@@ -24,7 +24,7 @@ _TIMER = (
     re.compile(rf"设置(?:一个)? *{_ZH}的?(?:计时器|倒计时)"),
     re.compile(rf"倒计时 *{_ZH}"),
 )
-_REMINDER = (re.compile(rf"remind me in {_EN} to (.+)", re.I | re.ASCII), re.compile(rf"{_ZH}后提醒我 *(.+)"))
+_REMINDER = (re.compile(rf"remind +me +in +{_EN} +to +(.+)", re.I | re.ASCII), re.compile(rf"{_ZH}后提醒我 *(.+)"))
 _ALARM = (re.compile(r"set an alarm for (.+)", re.I | re.ASCII), re.compile(r"设置(.+?)的?闹钟"))
 
 
@@ -87,3 +87,14 @@ def parse(words: str) -> Request | None:
             at = _clock(match[1])
             return Request(kind="alarm", at=at) if at else None
     return None
+
+
+def reminder(words: str) -> bool:
+    """Recognize a reminder even when its duration cannot be parsed."""
+    text = words.lstrip()
+    if re.match(r"remind\s+me\s+in\b", text, re.I):
+        return True
+    return re.match(
+        r"(?:请\s*)?(?:在\s*)?[\d零一二两三四五六七八九十百千万半几多点个分秒钟小时天周星期月年刻.\s+-]+后\s*提醒\s*我",
+        text,
+    ) is not None
