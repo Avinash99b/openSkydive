@@ -359,6 +359,8 @@ The app deletes the schedule when you dismiss the last entry. Cloud voice still 
 provider you chose. Type a reminder to avoid transmitting it as speech.
 
 On macOS, say `switch to Notes` or `切换到备忘录`. Use the name of one running app.
+Say `hide Notes` or `隐藏备忘录` to hide its windows while the app stays open.
+Use the switch command to bring it back.
 On Linux with X11 and `/usr/bin/xdotool`, say `switch to Thunar` or `切换到Thunar`.
 Use the process name or window class of one local window.
 On Windows, say `switch to Notepad` or `切换到Notepad`. Use the registered app name or the program name without `.exe`. The local command requires one matching window on the current desktop.
