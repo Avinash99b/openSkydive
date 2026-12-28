@@ -905,6 +905,14 @@ class Session:
         look = instant_mod.build_step(intent, target=current, scope=self._scope, platform=PLATFORM)
         return Reobserve(look) if look is not None else changed
 
+    async def _handoff_block(self) -> Message | None:
+        if self._arbiter.stopped:
+            return Message("done.interrupted")
+        await self._arbiter.admit()
+        if self._brain_stopped:
+            raise AgentFailed(BRAIN_PRIVATE)
+        return Message("done.privateNow") if self._private else None
+
     async def _run_instant(
         self,
         command: Command,
@@ -961,10 +969,8 @@ class Session:
 
         async def hand_over(conversation_id: str, on_event: OnEvent, authorize: Authorizer) -> str:
             """The agent does the request in this same run, so a pause, a stop and the questions stay as they are."""
-            if self._brain_stopped:
-                raise AgentFailed(BRAIN_PRIVATE)
-            if self._private:
-                return Message("done.privateNow")
+            if blocked := await self._handoff_block():
+                return blocked
             if self._mode == "act" and not self._background:
                 authorize.bring_forward_with(self._show)
             self._say_model()
@@ -1135,6 +1141,8 @@ class Session:
                 await cleared
 
     async def _pause(self, command: Command) -> None:
+        if not self._running() or self._run.task != command.task:
+            return
         self._clear_instant_cache()
         self._pause_by_button()
 
@@ -1143,7 +1151,8 @@ class Session:
             self._authorize.paused(by_your_input=False)
 
     async def _resume(self, command: Command) -> None:
-        self._resume_run()
+        if self._running() and self._run.task == command.task:
+            self._resume_run()
 
     def _resume_run(self) -> None:
         if not self._arbiter.signal(resume_button(), running=self._running()):
@@ -1152,13 +1161,16 @@ class Session:
             self.live.resumed_by_button()
         if self._authorize is not None:
             self._authorize.resumed()
-        # A pause pressed after this Resume was read already: it holds again before any step could wake.
+        self._pause_ahead()
+
+    def _pause_ahead(self) -> bool:
         for ahead in self._ahead:
             if ahead.command.type == "pause" and ahead.command.task == self._run.task:
                 before = self._arbiter.epoch
                 self._pause_by_button()
                 ahead.holds += self._arbiter.epoch - before
-                break
+                return True
+        return False
 
     async def _answer(self, command: Command) -> None:
         if self._hands_off is not None:
@@ -1807,13 +1819,23 @@ class Session:
         run.say("thinking")
         if self._driver is None and self._instant_agent is None:
             self._say_model()
-        if authorize.ask_first is not None and self._instant_agent is None:
-            authorize.ask_first.begin()  # beside the model's first call, so the first step need not wait for it
         if self._app_is_gone:
             return  # saying so found the app gone: no worker, no model call
         self._desktop_start = self._arbiter.epoch + privacy
         self._hold_at_start(said_before)  # after "thinking", so the panel shows the pause (review), before the first step
-        self._worker = asyncio.create_task(self._drive(agent, run, request, self._conversations[task], authorize))
+        self._start_worker(agent, run, request, authorize)
+
+    def _start_worker(self, agent: AgentPort, run: Run, request: str, authorize: Authorizer) -> None:
+        if any(ahead.command.type == "stop" and ahead.command.task == run.task for ahead in self._ahead):
+            self._arbiter.signal(stop())
+        paused = self._pause_ahead()
+        self._worker = asyncio.create_task(self._drive(agent, run, request, self._conversations[run.task], authorize, paused))
+
+    async def _admit_start(self, authorize: Authorizer, paused: bool) -> None:
+        if paused or self._arbiter.stopped or self._pause_ahead():
+            await self._arbiter.admit()
+        if authorize.ask_first is not None and self._instant_agent is None:
+            authorize.ask_first.begin()
 
     def _ask_first(self, conversation: str, asked_for: str, authorize: Authorizer) -> AskFirst:
         """What judges this task's steps, told what the user asked for before it in the same conversation."""
@@ -1899,6 +1921,8 @@ class Session:
                 worker.add_done_callback(lambda _: let_go())
                 worker.cancel()
                 await asyncio.gather(worker, return_exceptions=True)
+                if self._driver is not None:
+                    self._driver.cancel_pending()
                 if self.live is not None:  # also when the worker was cancelled before it began: nothing queued starts
                     self.live.task_ended(False)
 
@@ -1913,7 +1937,7 @@ class Session:
             self.live.say(SAY_RESULT, _aloud(agent, answer, run.failure), run.asked_for)
 
     async def _drive(
-        self, agent: AgentPort, run: Run, query: str, conversation_id: str, authorize: Authorizer
+        self, agent: AgentPort, run: Run, query: str, conversation_id: str, authorize: Authorizer, paused: bool
     ) -> None:
         worker = asyncio.current_task()
 
@@ -1934,6 +1958,7 @@ class Session:
         stopped = finished = False
         result = ""  # of a task that ended by itself, for the voice to say
         try:
+            await self._admit_start(authorize, paused)
             summary = await agent.run(query, conversation_id, heard, authorize)
         except asyncio.CancelledError:
             stopped = True
