@@ -1,12 +1,13 @@
 """Switch to a uniquely named running app on macOS."""
 
+import os
 import re
 import subprocess
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import foreground, instant
+from . import foreground, instant, x11
 from .computer_media import settled
 
 Switch = Callable[[Callable[[], bool]], bool]
@@ -97,5 +98,118 @@ def resolve(name: str) -> Switch | None:
     return show
 
 
+_XDOTOOL = "/usr/bin/xdotool"
+
+
+@dataclass(frozen=True)
+class LinuxTarget:
+    window: int
+    pid: int
+    program: str
+    classes: tuple[str, ...]
+
+    @property
+    def app_class(self) -> str:
+        return next(reversed(self.classes), "").casefold()
+
+
+def _candidate(display: x11.Display, front: foreground.X11Front, window: int) -> LinuxTarget | str:
+    pid = front._pid(window)
+    program = instant._linux_program(pid) if pid else None
+    classes = tuple(display.texts(window, "WM_CLASS"))
+    if not program or not pid or program.casefold() == foreground.OWN_PROGRAM:
+        return next(reversed(classes), "").casefold()
+    return LinuxTarget(window, pid, program, classes)
+
+
+def _unique(entries: list[LinuxTarget | str], name: str) -> LinuxTarget | None:
+    unresolved = {item for item in entries if isinstance(item, str)}
+    matches = [item for item in entries if isinstance(item, LinuxTarget) and name in (item.program.casefold(), item.app_class)]
+    if len(matches) != 1 or name in unresolved or matches[0].app_class in unresolved:
+        return None
+    return matches[0]
+
+
+def _active(display: x11.Display) -> tuple[int, int] | None:
+    windows = display.cardinals(display.root, "_NET_ACTIVE_WINDOW")
+    if not windows or not windows[0]:
+        return None
+    pid = foreground.X11Front(display)._pid(windows[0])
+    return (windows[0], pid) if pid else None
+
+
+def _named(display: x11.Display, name: str) -> LinuxTarget | None:
+    windows = display.cardinals(display.root, "_NET_CLIENT_LIST")
+    # X11 property reads stop at 1,024 entries. A partial list cannot establish uniqueness.
+    if not windows or len(windows) >= 1024:
+        return None
+    front = foreground.X11Front(display)
+    return _unique([_candidate(display, front, window) for window in windows], name)
+
+
+@dataclass(frozen=True)
+class LinuxSwitch:
+    name: str
+    target: LinuxTarget
+    original: tuple[int, int]
+
+
+def _linux_window(name: str) -> LinuxSwitch | None:
+    display = x11.open_display()
+    if display is None:
+        return None
+    try:
+        if display.atom("_NET_ACTIVE_WINDOW") not in (display.cardinals(display.root, "_NET_SUPPORTED") or []):
+            return None
+        original = _active(display)
+        target = _named(display, name)
+        return LinuxSwitch(name, target, original) if target and original else None
+    except (OSError, ValueError):
+        return None
+    finally:
+        display.close()
+
+
+def _ask_linux(display: x11.Display, request: LinuxSwitch, allowed: Callable[[], bool]) -> bool:
+    target = request.target
+    if not allowed() or _named(display, request.name) != target:
+        return False
+    current = _active(display)
+    if current == (target.window, target.pid):
+        return True
+    if current != request.original or not allowed():
+        return False
+    subprocess.run([_XDOTOOL, "windowactivate", str(target.window)], check=True, timeout=1, capture_output=True)
+    return settled(lambda: not allowed() or _in_front(display, target))
+
+
+def _in_front(display: x11.Display, target: LinuxTarget) -> bool:
+    return display.cardinals(display.root, "_NET_ACTIVE_WINDOW") == [target.window]
+
+
+def _activate_linux(request: LinuxSwitch, allowed: Callable[[], bool]) -> bool:
+    target = request.target
+    display = x11.open_display()
+    if display is None:
+        return False
+    try:
+        if not _in_front(display, target) and not _ask_linux(display, request, allowed):
+            return False
+        return allowed() and _named(display, request.name) == target and _in_front(display, target) and allowed()
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return False
+    finally:
+        display.close()
+
+
+def _linux(name: str) -> Switch | None:
+    request = _linux_window(name.casefold())
+    if request is None:
+        return None
+    return lambda allowed: _activate_linux(request, allowed)
+
+
 def for_platform(platform: str) -> Resolver | None:
+    if platform == "linux" and x11.session_problem() is None and os.access(_XDOTOOL, os.X_OK):
+        return _linux
     return resolve if platform == "darwin" else None
