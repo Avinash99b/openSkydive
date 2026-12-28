@@ -288,3 +288,54 @@ async def test_recap_keeps_quoted_reminder_without_a_schedule() -> None:
     await _said(trial.session, trial._events, "follow_up", "describe it", previous_request=TRANSLATE, previous_summary="Translation")
     assert TRANSLATE in trial.planner.queries[0] and "Translation" in trial.planner.queries[0]
     await trial.session.close()
+
+
+@pytest.mark.parametrize("words,labels", [
+    ("list timers", ("Timers", "Alarms", "Reminders")),
+    ("查看计时器", ("计时器", "闹钟", "提醒")),
+])
+async def test_list_shows_each_local_deadline_without_reminder_text(tmp_path: Path, words: str, labels: tuple[str, ...]) -> None:
+    path = tmp_path / "timers.json"
+    path.write_bytes((Path(__file__).parents[2] / "protocol/timers.json").read_bytes())
+    original = path.read_bytes()
+    trial = Told()
+    trial.session.use_timers(path)
+    await trial.says(words)
+    answer = trial.said[0]
+    assert len(answer.splitlines()) == 4 and "3" in answer.splitlines()[0]
+    for line, label in zip(answer.splitlines()[1:], labels, strict=True):
+        assert line.startswith(label)
+    for stamp in (1798304400, 1798305600):
+        assert datetime.fromtimestamp(stamp).strftime("%Y-%m-%d %H:%M:%S") in answer
+    assert "2026-12-27 06:30" in answer
+    assert "call Mia" not in repr(trial._events)
+    assert not trial.planner.queries and not trial.desktop.calls
+    assert path.read_bytes() == original
+
+
+async def test_list_keeps_multiple_timers_in_one_group(tmp_path: Path) -> None:
+    path = tmp_path / "timers.json"
+    trial = Told()
+    trial.session.use_timers(path)
+    await trial.says("set a timer for ten minutes", "set a timer for two hours", "list timers")
+    entries = timer_file.load(path).timers
+    times = [datetime.fromtimestamp(row.due).strftime("%Y-%m-%d %H:%M:%S") for row in entries if row.due is not None]
+    assert len(times) == 2
+    assert trial.said[-1] == f"Scheduled items 2.\nTimers {times[0]}, {times[1]}.\nAlarms 0.\nReminders 0."
+    assert not trial.planner.queries
+
+
+@pytest.mark.parametrize("words", ["list timers", "查看计时器", follows("check email", "list my timers")])
+async def test_schedule_details_stay_out_of_follow_up_recaps(words: str) -> None:
+    trial = Told()
+    summary = "Timers 2027-01-03 18:02:49"
+    await _said(trial.session, trial._events, "follow_up", "describe it", previous_request=words, previous_summary=summary)
+    assert len(trial.planner.queries) == 1 and summary not in trial.planner.queries[0]
+    await trial.session.close()
+
+@pytest.mark.parametrize("words", ["list timers", "查看计时器"])
+async def test_collapsed_summary_counts_alarms_without_timers(tmp_path: Path, words: str) -> None:
+    trial = Told()
+    trial.session.use_timers(tmp_path / "timers.json")
+    await trial.says("set an alarm for 12:45", words)
+    assert "1" in trial.said[-1].splitlines()[0]
