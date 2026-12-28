@@ -49,10 +49,20 @@ def requested(text: str) -> str | None:
     return next((kind for kind, pattern in _REQUESTS.items() if pattern.fullmatch(command)), None)
 
 
+BY_THE_MODEL = "by the model"
+_WEB = re.compile(r"chrom|firefox|navigator|vivaldi|opera|brave|edge|librewolf|waterfox|epiphany|falkon|floorp|konqueror|midori|browser|\bzen\b", re.IGNORECASE)
+
+
+def shows_web_pages(*names: str | None) -> bool:
+    """Whether one of a program's names can be a browser's. Broad on purpose: a program taken for one only goes to the model."""
+    return any(_WEB.search(name) for name in names if name)
+
+
 def asked(text: str, last: str | None) -> str | None:
-    """The command in ``text``. ``last``: the window command before it. A window that was minimized is not the one in front."""
+    """The command in ``text``. ``last``: what sized a window before it. A window that was minimized, or that the model may
+    have minimized, is not the one in front."""
     kind = requested(text)
-    return None if kind == "restore" and last == "minimize" else kind
+    return None if kind == "restore" and last in ("minimize", BY_THE_MODEL) else kind
 
 
 def moves(text: str) -> bool:

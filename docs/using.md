@@ -369,6 +369,7 @@ If several apps match, the request goes to the model. Guide and Dry run leave th
 
 On Windows, say `minimize this window` or `最小化当前窗口`. Say `maximize` or `最大化` to fill the work area.
 Use `restore this window` or `还原窗口` to return a maximized window to its previous size.
+After `minimize`, or after a request that the model answered, `restore this window` goes to the model, because it can mean a minimized window.
 The command checks the foreground window and its process again before sending the request.
 An app can finish a resize after you press Stop.
 
@@ -390,6 +391,7 @@ The model gets the request when that window is minimized or waits for a dialog, 
 On Linux with X11, say `maximize`, `restore this window`, `full screen`, `exit full screen`, `minimize` or `next window`,
 or `最大化`, `还原窗口`, `全屏`, `退出全屏`, `最小化` or `下一个窗口`. The bridge asks the window manager and then reads the result.
 Halves, the other screen and `put it back` go to the model there, and on Wayland every command does.
+In a browser `exit full screen` goes to the model too, because a video on the page can be what is full screen.
 
 On macOS and Windows, type `close Calculator` or `关闭计算器` with the app's displayed name.
 The local command asks before closing the app's only window. It checks the app and window again
@@ -496,7 +498,7 @@ Say `turn wifi off`, `turn wifi on`, `关闭wifi`, `打开蓝牙` or `turn bluet
 
 After a model response, `what's the date?` can refer to that response. The model receives that question. After a local answer or model response, the model also receives `copy that`, `cut`, `paste`, `undo`, `redo` and `bookmark this page`. If openSkydive can undo its last typing step, `undo` reverses that step first.
 
-`bookmark this page` runs in Chrome, Edge, Brave, Chromium, Safari and Firefox. `refresh the page`, `go back`, `go forward` and the home page do not ask, as when you press the button yourself. A page that does not warn can lose what
+`bookmark this page` runs in Chrome, Edge, Brave, Chromium and Firefox. In Safari it goes to the model, because Safari first asks where to put the bookmark. `refresh the page`, `go back`, `go forward` and the home page do not ask, as when you press the button yourself. A page that does not warn can lose what
 you typed in a form.
 
 On Linux, instant browser commands require X11 and a window title the driver can match. Scrolling goes to the model.
