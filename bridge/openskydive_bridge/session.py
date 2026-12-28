@@ -48,7 +48,7 @@ from .computer_capture import Capture
 from .computer_lock import LockScreen
 from .commands.sound import Level, NoSound, Sound
 from .commands.websites import Page
-from .computer_folders import FolderOpener
+from .computer_folders import FolderOpener, portable_name
 from .local_agent import BrowserAgent, CaptureAgent, CommandPreview, LocalAgent, LockAgent, MediaAgent, SoundAgent, ThemeAgent
 from .live_voice import ON_SCREEN, PRIVATE_REFUSAL, SAY_QUESTION, SAY_RESULT, LiveVoice, VoiceHands, now_said
 from .run_log import RunLog
@@ -314,6 +314,8 @@ class Session:
         self._voice_screen = self._voice_screen_idle = False
         # The Settings switch "Approve confirmations by voice", given with the overlay's switch (on by default in Settings): off here until the overlay says it is on.
         self._voice_answers = False
+        self._privacy_changes = 0
+        self._desktop_start: int
         self._private = False  # Private mode chosen since this bridge started (its scope is still the one it started with)
         # The words of the last task, typed or said, once it ended by itself with its answer: a sentence said while it
         # ran may follow it (live_voice). "" after a stop, a failure, a driven task or a task that never began.
@@ -331,6 +333,7 @@ class Session:
         self._appearance: Appearance | None = None
         self._player: Media | None = None
         self._switch: app_switch.Resolver | None = None
+        self._create_folder: FolderOpener | None = None
         self._open_folder: FolderOpener | None = None
         self._downloads: FolderOpener | None = None
         self._open_page: Callable[[str], bool] | None = None
@@ -474,7 +477,7 @@ class Session:
             return True
         if self._brain_stopped or self._private or command.fields.get("early") is True:
             return False
-        for attempt in (self._answered, self._sound_changed, self._website, self._folder, self._playback, self._theme, self._screenshot, self._lock_requested, self._switch_app):
+        for attempt in (self._answered, self._sound_changed, self._website, self._folder, self._new_folder, self._playback, self._theme, self._screenshot, self._lock_requested, self._switch_app):
             if await attempt(command):
                 return True
         if not self._instant:
@@ -602,7 +605,7 @@ class Session:
         return True
 
     def _desktop_epoch(self) -> int | None:
-        return self._arbiter.epoch if self._local_change_allowed() and self._arbiter.free else None
+        return self._arbiter.epoch + self._privacy_changes if self._local_change_allowed() and self._arbiter.free else None
 
     def use_browser(self, opener: Callable[[str], bool]) -> None:
         if self._answers:
@@ -674,9 +677,26 @@ class Session:
         if self._answers:
             self._open_folder = opener
 
+    def use_create_folder(self, create: FolderOpener | None) -> None:
+        if self._answers:
+            self._create_folder = create
+
     def use_downloads(self, reveal: FolderOpener | None) -> None:
         if self._answers:
             self._downloads = reveal
+
+    async def _new_folder(self, command: Command) -> bool:
+        if self._create_folder is None or not self._remote_request_allowed(command):
+            return False
+        name = open_first.new_folder(command.text)
+        if not name or not portable_name(name):
+            return False
+        chinese = instant_mod.answer_in_chinese(command.text, _language_name(command))
+        title = Message("step.createFolder", name=name)
+        result = Message("done.folderCreated", name=name)
+        if chinese:
+            title, result = title.worded(f"在下载文件夹里新建“{name}”"), result.worded(f"已在下载文件夹里新建“{name}”。")
+        return await self._send_destination(command, Page(name, title, result, chinese), self._create_folder)
 
     async def _folder(self, command: Command) -> bool:
         if not self._remote_request_allowed(command):
@@ -699,14 +719,17 @@ class Session:
         return await self._send_destination(command, Page(key, title, result, chinese), opener)
 
     async def _send_destination(self, command: Command, destination: Page, opener: FolderOpener) -> bool:
+        epoch: int | None = None
+
+        def grant() -> bool:
+            nonlocal epoch
+            epoch = self._desktop_epoch()
+            return epoch == self._desktop_start
+
         def allowed() -> bool:
-            return self._instant_agent is agent and self._running() and self._local_change_allowed() and self._arbiter.free
+            return self._instant_agent is agent and self._running() and self._desktop_epoch() == epoch
 
-        def dispatch(name: str) -> bool:
-            epoch = self._arbiter.epoch
-            return opener(name, lambda: allowed() and self._arbiter.epoch == epoch)
-
-        agent = BrowserAgent(destination, dispatch, allowed, self._preview())
+        agent = BrowserAgent(destination, lambda name: opener(name, allowed), grant, self._preview())
         self._last_without_model, self._last_answered = command.task, None
         await self._run_local(command, agent)
         return True
@@ -1186,6 +1209,7 @@ class Session:
         another bridge, without the brain, for the next task)."""
         self._clear_instant_cache()
         self._forget_typing()
+        self._privacy_changes += int(command.on)
         self._private = command.on or any(ahead.command.type == "private_mode" for ahead in self._ahead)
         if command.on and self.live is not None and self.live.on:
             await self.live.turn_off(PRIVATE_REFUSAL)
@@ -1707,6 +1731,7 @@ class Session:
     async def _begin(self, task: str, request: str, agent: AgentPort, *, pictures: bool = False,
                      save: TextEditSave | None = None) -> None:
         """``pictures``: the overlay that sent the task shows a question's picture (it said so in ``ui``)."""
+        privacy = self._privacy_changes
         await self._make_way()
         asked_for, self._asked_for, self._last_request = ("" if isinstance(agent, Driver) else self._asked_for), "", ""
         spoken, request = _voice_and_task_text(agent, request, asked_for)
@@ -1786,6 +1811,7 @@ class Session:
             authorize.ask_first.begin()  # beside the model's first call, so the first step need not wait for it
         if self._app_is_gone:
             return  # saying so found the app gone: no worker, no model call
+        self._desktop_start = self._arbiter.epoch + privacy
         self._hold_at_start(said_before)  # after "thinking", so the panel shows the pause (review), before the first step
         self._worker = asyncio.create_task(self._drive(agent, run, request, self._conversations[task], authorize))
 
