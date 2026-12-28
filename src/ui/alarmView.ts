@@ -46,6 +46,17 @@ function row(name: string, detail: string): HTMLElement {
   return el("div", { class: "alarm-row" }, [el("div", { class: "alarm-name" }, [name]), el("div", { class: "alarm-detail" }, [detail])]);
 }
 
+export function alarmRetry(root: HTMLElement, locale: UiLocale, refresh: () => void): void {
+  const button = el("button", { class: "btn primary alarm-retry" }, [textIn(locale).alarm.retry]);
+  button.onclick = () => {
+    button.remove();
+    refresh();
+  };
+  const note = root.querySelector(".alarm-note");
+  if (note) note.before(button);
+  else root.append(button);
+}
+
 /** Draws what rings, and sounds when something begins to. */
 export function createAlarmView(root: HTMLElement, deps: AlarmDeps): (ringing: Ringing) => void {
   let latest = Number.NEGATIVE_INFINITY;
@@ -75,7 +86,7 @@ function button(root: HTMLElement, deps: AlarmDeps, label: string, answer: Alarm
   const made = el("button", { class: look, type: "button", "data-answer": answer }, [label]);
   made.addEventListener("click", () => {
     if (!root.contains(made)) return;
-    const buttons = root.querySelectorAll("button");
+    const buttons = root.querySelectorAll<HTMLButtonElement>("button[data-answer]");
     buttons.forEach((button) => { button.disabled = true; });
     if (answer !== "close") deps.tone.stop();
     deps.answer(answer, revision).catch((error: unknown) => {
