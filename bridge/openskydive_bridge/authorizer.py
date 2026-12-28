@@ -650,7 +650,7 @@ class Authorizer:
         self._menu_in: set = set()
         self._menu_before: set | None = None
         self._menu_closing = ""
-        self._closed_at = -1
+        self._close_used = False
         self._closed_last = ClosedLast()
         self._labels = ElementLabels()  # what the trees this run read show on each element
         # The names earlier steps left that may send input: the driver's worker's own, once the agent gives it.
@@ -800,9 +800,9 @@ class Authorizer:
         looked_at = self.holds
         self._renewed()
         pressed = await self._pressed(code)
-        named = always_ask  # asked about for what it is said to do: the question then names the command, if it is one
-        reading, command = await self._runs_command(code, named) if repeat is None or begins else (None, None)
         close = await self._window_close(code)
+        named = any((always_ask, close.risky))
+        reading, command = await self._runs_command(code, named) if repeat is None or begins else (None, None)
         if self.holds != looked_at:
             return STEERED_NOTE if self._confirmations.withdrawals != withdrawn else INTERRUPTED
         untold, command = (command, None) if isinstance(command, str) else (None, command)
@@ -811,9 +811,9 @@ class Authorizer:
         apps = self._apps_of(code, names)
         asks_about = command is not None and not (harmless and _all_told(command, reading))
         not_read = self._labels.not_read(code, numbers.possible, numbers.known)
-        decision = self._gate.check(title, code, taking_over, risky=any((risky, not_read, close.risky, pressed.known, pressed.unread)),
+        decision = self._gate.check(title, code, taking_over, risky=any((risky, not_read, pressed.known, pressed.unread)),
                                     label=self._labels.to_ask_about(code, numbers.possible, apps),
-                                    always_ask=always_ask or asks_about, kept=self._kept.used_by(code))
+                                    always_ask=any((always_ask, asks_about, close.risky)), kept=self._kept.used_by(code))
         match decision:
             case OutOfScope(note=note):
                 return note
@@ -967,7 +967,7 @@ class Authorizer:
             self._menu_in = apps_of(code) if opens else self._menu_before
             self._menu_closing = _closes_the_menu(code) if self._menu_in & apps_of(code) else ""
         if close is not NO_CLOSE:
-            self._closed_at = withdrawn
+            self._close_used = True
         self._kept.allow(StoredStep(code, self._labels.of(code), self.outcome))
         self._on_allowed(title, code)
         sends = self.counts_as_input(code)
@@ -1079,8 +1079,13 @@ class Authorizer:
             return text
         return text if command and pastes[0] in command.sites and command.question and not command.unsure else None
 
+    def new_app_request(self, words: str) -> None:
+        self.app_request, self.app_blocker = words, ""
+        self._close_used = False
+        self.app_question.heard(words)
+
     async def _window_close(self, code: str) -> WindowClose:
-        if not self._gate.checks_risk:
+        if self._gate.mode != "act":
             return NO_CLOSE
         target = close_target(code, self._kept)
         if target is Close.ABSENT:
@@ -1089,8 +1094,7 @@ class Authorizer:
             target = await self._close_app(target)
         if not isinstance(target, str) or not target.isprintable():
             return WindowClose("", True)
-        used = self._closed_at == self._confirmations.withdrawals
-        return WindowClose(target, used or not requested_close(self.app_request, target))
+        return WindowClose(target, self._close_used or not requested_close(self.app_request, target))
 
     async def _close_app(self, number: int) -> str:
         # A model step can print a second app list beside the driver's output.
@@ -1397,9 +1401,10 @@ class Authorizer:
         """Whether this step would open a question."""
         taking_over = takes_over_input(code) or (self._missed and is_input(code))
         unsure = bool(self._gate.safe_mode and self.outcome and self.outcome.asking)
+        close = await self._window_close(code)
         pressed = await self._pressed(code)
-        if self._gate.check(title, code, taking_over, risky=any((self._labels.not_read(code), (await self._window_close(code)).risky, pressed.known, pressed.unread)),
-                            label=self._labels.to_ask_about(code), always_ask=unsure, kept=self._kept.used_by(code)) is Decision.CONFIRM:
+        if self._gate.check(title, code, taking_over, risky=any((self._labels.not_read(code), pressed.known, pressed.unread)),
+                            label=self._labels.to_ask_about(code), always_ask=any((unsure, close.risky)), kept=self._kept.used_by(code)) is Decision.CONFIRM:
             return True
         reading, command = await self._runs_command(code)
         if command is not None or _for_good(pressed, reading):
@@ -1476,8 +1481,7 @@ class Authorizer:
         return await self._unless_held(judged())
 
     def _only_closes(self, step: Step) -> bool:
-        """Normal mode closes windows without a question: that alone deletes and pays nothing, and the app asks about what
-        is not saved. So no model is asked either, whose failure would open one."""
+        """The direct close check already matched the request or required confirmation."""
         return step.closes and not self._gate.safe_mode
 
     async def _unjudged(self, step: Step) -> bool:
