@@ -25,7 +25,7 @@ CORE = ("src-tauri/", "protocol/", "qa/replay/duplex_native.rs", "qa/replay/dupl
         "bridge/openskydive_bridge/", "bridge/pyproject.toml", "README.md", ".github/pull_request_template.md", ".github/workflows/build.yml",
         "qa/update/in_app.py")
 BRIDGE_CODE = ("bridge/openskydive_bridge/", "bridge/native/", "bridge/pyproject.toml")
-BRIDGE = ("bridge/", "protocol/")
+BRIDGE = ("bridge/", "protocol/", "qa/live/local_server.py")  # of its stand-in model
 SCREEN_STREAM = (*BRIDGE, "scripts/build-screen-stream.sh", "scripts/build-exe.ps1", "scripts/build-linux.sh",
                  "scripts/check_runtime.py", "scripts/linux-packages.txt", "src-tauri/tauri.screen-stream-win.conf.json",
                  "src-tauri/tauri.screen-stream-linux.conf.json")
@@ -44,7 +44,8 @@ READS = {
     "core": CORE,
     "core-windows": CORE,
     "bridge": (*SCREEN_STREAM, "scripts/computer-use-patches/", "src-tauri/src/app.rs", "src/i18n/", "qa/live/", "qa/release/",
-               "qa/demo/model_proxy.py", "qa/demo/run_demo.py", "qa/demo/demo_platform.py",
+               "qa/local-model/common.py",
+               "qa/demo/model_proxy.py", "qa/demo/key_relay.py", "qa/demo/server.py", "qa/demo/run_demo.py", "qa/demo/demo_platform.py",
                "qa/linux-remote-start/typed_commands.py", "qa/isolated_x11.py",
                "qa/replay/",
                "scripts/ci_driver_tests.py"),
