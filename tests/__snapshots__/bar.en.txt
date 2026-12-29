@@ -3502,19 +3502,69 @@ data-chip: Collapse · K1
 - The computer-use driver in the Python that OPENSKYDIVE_DRIVER_PYTHON names lacks openSkydive's patch E1, or has an older version of it. openSkydive's setup does not change that Python: install a driver with the patches of scripts/computer-use-patches there, or unset OPENSKYDIVE_DRIVER_PYTHON.
 + The driver's Python in OPENSKYDIVE_DRIVER_PYTHON could not be asked for its driver: E1
 
-## failed.instantUnsure, panel
+## failed.driverEnded, panel
 (as before, but)
 - The driver's Python in OPENSKYDIVE_DRIVER_PYTHON could not be asked for its driver: E1
++ The computer-use driver stopped during this step. The step may or may not have run, and it is not run again. Look at the screen before you go on.
+
+## failed.driverNotRestarted, panel
+(as before, but)
+- The computer-use driver stopped during this step. The step may or may not have run, and it is not run again. Look at the screen before you go on.
++ The computer-use driver stopped and could not be started again. Try again, or restart openSkydive.
+
+## failed.driverLeftBehind, panel
+(as before, but)
+- The computer-use driver stopped and could not be started again. Try again, or restart openSkydive.
++ The computer-use driver stopped, and openSkydive could not make sure that its last step has ended, so it did not start the driver again. Check the screen, then restart openSkydive.
+
+## failed.instantUnsure, panel
+(as before, but)
+- The computer-use driver stopped, and openSkydive could not make sure that its last step has ended, so it did not start the driver again. Check the screen, then restart openSkydive.
 + This command may or may not have run: E1.
+
+## failed.scheduleMissing, panel
+(as before, but)
+- This command may or may not have run: E1.
++ There is no matching timer or alarm.
+
+## failed.scheduleAmbiguous, panel
+(as before, but)
+- There is no matching timer or alarm.
++ More than one timer or alarm matches.
+
+## failed.scheduleFull, panel
+(as before, but)
+- More than one timer or alarm matches.
++ The schedule already has 20 entries.
+
+## failed.scheduleNotRinging, panel
+(as before, but)
+- The schedule already has 20 entries.
++ No matching timer or alarm is due by the current clock. If one is on screen, select Snooze there.
+
+## failed.scheduleUnavailable, panel
+(as before, but)
+- No matching timer or alarm is due by the current clock. If one is on screen, select Snooze there.
++ I could not access the local schedule.
+
+## failed.scheduleInvalid, panel
+(as before, but)
+- I could not access the local schedule.
++ Use one duration of up to seven days for a reminder.
 
 ## failed.instantFailed, panel
 (as before, but)
-- This command may or may not have run: E1.
+- Use one duration of up to seven days for a reminder.
 + openSkydive could not finish this command: E1.
+
+## failed.radioAccess, panel
+(as before, but)
+- openSkydive could not finish this command: E1.
++ Windows has not allowed openSkydive to switch this radio yet. If Windows asks, answer it, then try again.
 
 ## failed.undoFailed, panel
 (as before, but)
-- openSkydive could not finish this command: E1.
+- Windows has not allowed openSkydive to switch this radio yet. If Windows asks, answer it, then try again.
 + openSkydive could not finish putting back the old text. Please look at the field.
 
 ## failed.wechatEmpty, panel
@@ -3542,9 +3592,14 @@ data-chip: Collapse · K1
 - This step was not done: E1. openSkydive could not find out in time which app would get the input.
 + A step was not done. openSkydive could not tell what would happen to its input.
 
-## failed.noSdk, panel
+## failed.passwordNotConfirmed, panel
 (as before, but)
 - A step was not done. openSkydive could not tell what would happen to its input.
++ openSkydive could not confirm that the whole password was entered, so it went no further. Look at the password field, then say to go on.
+
+## failed.noSdk, panel
+(as before, but)
+- openSkydive could not confirm that the whole password was entered, so it went no further. Look at the password field, then say to go on.
 + Select an SDK before creating the project.
 
 ## failed.blockedSave, panel
@@ -3591,6 +3646,16 @@ data-chip: Collapse · K1
 (as before, but)
 - Could not verify the save location. Check the folder, filename and extension.
 + Could not verify the exact text. Check the content and capitalization.
+
+## failed.pressUnsure, panel
+(as before, but)
+- Could not verify the exact text. Check the content and capitalization.
++ openSkydive cannot tell whether it pressed “E1”. Look at the app before you try again.
+
+## failed.scrollToUnsure, panel
+(as before, but)
+- openSkydive cannot tell whether it pressed “E1”. Look at the app before you try again.
++ openSkydive cannot tell whether the browser scrolled to “E1”. Look at the page before you try again.
 
 ## failed.agentStopped, pill
 title: The agent stopped unexpectedly
@@ -3908,24 +3973,94 @@ data-chip: Expand · K1
 + title: The driver's Python in OPENSKYDIVE_DRIVER_PYTHON could not be asked for its driver: E1
 + The driver's Python in OPENSKYDIVE_DRIVER_PYTHON could not be asked for its driver: E1
 
-## failed.instantUnsure, pill
+## failed.driverEnded, pill
 (as before, but)
 - title: The driver's Python in OPENSKYDIVE_DRIVER_PYTHON could not be asked for its driver: E1
 - The driver's Python in OPENSKYDIVE_DRIVER_PYTHON could not be asked for its driver: E1
++ title: The computer-use driver stopped during this step. The step may or may not have run, and it is not run again. Look at the screen before you go on.
++ The computer-use driver stopped during this step. The step may or may not have run, and it is not run again. Look at the screen before you go on.
+
+## failed.driverNotRestarted, pill
+(as before, but)
+- title: The computer-use driver stopped during this step. The step may or may not have run, and it is not run again. Look at the screen before you go on.
+- The computer-use driver stopped during this step. The step may or may not have run, and it is not run again. Look at the screen before you go on.
++ title: The computer-use driver stopped and could not be started again. Try again, or restart openSkydive.
++ The computer-use driver stopped and could not be started again. Try again, or restart openSkydive.
+
+## failed.driverLeftBehind, pill
+(as before, but)
+- title: The computer-use driver stopped and could not be started again. Try again, or restart openSkydive.
+- The computer-use driver stopped and could not be started again. Try again, or restart openSkydive.
++ title: The computer-use driver stopped, and openSkydive could not make sure that its last step has ended, so it did not start the driver again. Check the screen, then restart openSkydive.
++ The computer-use driver stopped, and openSkydive could not make sure that its last step has ended, so it did not start the driver again. Check the screen, then restart openSkydive.
+
+## failed.instantUnsure, pill
+(as before, but)
+- title: The computer-use driver stopped, and openSkydive could not make sure that its last step has ended, so it did not start the driver again. Check the screen, then restart openSkydive.
+- The computer-use driver stopped, and openSkydive could not make sure that its last step has ended, so it did not start the driver again. Check the screen, then restart openSkydive.
 + title: This command may or may not have run: E1.
 + This command may or may not have run: E1.
 
-## failed.instantFailed, pill
+## failed.scheduleMissing, pill
 (as before, but)
 - title: This command may or may not have run: E1.
 - This command may or may not have run: E1.
++ title: There is no matching timer or alarm.
++ There is no matching timer or alarm.
+
+## failed.scheduleAmbiguous, pill
+(as before, but)
+- title: There is no matching timer or alarm.
+- There is no matching timer or alarm.
++ title: More than one timer or alarm matches.
++ More than one timer or alarm matches.
+
+## failed.scheduleFull, pill
+(as before, but)
+- title: More than one timer or alarm matches.
+- More than one timer or alarm matches.
++ title: The schedule already has 20 entries.
++ The schedule already has 20 entries.
+
+## failed.scheduleNotRinging, pill
+(as before, but)
+- title: The schedule already has 20 entries.
+- The schedule already has 20 entries.
++ title: No matching timer or alarm is due by the current clock. If one is on screen, select Snooze there.
++ No matching timer or alarm is due by the current clock. If one is on screen, select Snooze there.
+
+## failed.scheduleUnavailable, pill
+(as before, but)
+- title: No matching timer or alarm is due by the current clock. If one is on screen, select Snooze there.
+- No matching timer or alarm is due by the current clock. If one is on screen, select Snooze there.
++ title: I could not access the local schedule.
++ I could not access the local schedule.
+
+## failed.scheduleInvalid, pill
+(as before, but)
+- title: I could not access the local schedule.
+- I could not access the local schedule.
++ title: Use one duration of up to seven days for a reminder.
++ Use one duration of up to seven days for a reminder.
+
+## failed.instantFailed, pill
+(as before, but)
+- title: Use one duration of up to seven days for a reminder.
+- Use one duration of up to seven days for a reminder.
 + title: openSkydive could not finish this command: E1.
 + openSkydive could not finish this command: E1.
 
-## failed.undoFailed, pill
+## failed.radioAccess, pill
 (as before, but)
 - title: openSkydive could not finish this command: E1.
 - openSkydive could not finish this command: E1.
++ title: Windows has not allowed openSkydive to switch this radio yet. If Windows asks, answer it, then try again.
++ Windows has not allowed openSkydive to switch this radio yet. If Windows asks, answer it, then try again.
+
+## failed.undoFailed, pill
+(as before, but)
+- title: Windows has not allowed openSkydive to switch this radio yet. If Windows asks, answer it, then try again.
+- Windows has not allowed openSkydive to switch this radio yet. If Windows asks, answer it, then try again.
 + title: openSkydive could not finish putting back the old text. Please look at the field.
 + openSkydive could not finish putting back the old text. Please look at the field.
 
@@ -3964,10 +4099,17 @@ data-chip: Expand · K1
 + title: A step was not done. openSkydive could not tell what would happen to its input.
 + A step was not done. openSkydive could not tell what would happen to its input.
 
-## failed.noSdk, pill
+## failed.passwordNotConfirmed, pill
 (as before, but)
 - title: A step was not done. openSkydive could not tell what would happen to its input.
 - A step was not done. openSkydive could not tell what would happen to its input.
++ title: openSkydive could not confirm that the whole password was entered, so it went no further. Look at the password field, then say to go on.
++ openSkydive could not confirm that the whole password was entered, so it went no further. Look at the password field, then say to go on.
+
+## failed.noSdk, pill
+(as before, but)
+- title: openSkydive could not confirm that the whole password was entered, so it went no further. Look at the password field, then say to go on.
+- openSkydive could not confirm that the whole password was entered, so it went no further. Look at the password field, then say to go on.
 + title: Select an SDK before creating the project.
 + Select an SDK before creating the project.
 
@@ -4033,6 +4175,20 @@ data-chip: Expand · K1
 - Could not verify the save location. Check the folder, filename and extension.
 + title: Could not verify the exact text. Check the content and capitalization.
 + Could not verify the exact text. Check the content and capitalization.
+
+## failed.pressUnsure, pill
+(as before, but)
+- title: Could not verify the exact text. Check the content and capitalization.
+- Could not verify the exact text. Check the content and capitalization.
++ title: openSkydive cannot tell whether it pressed “E1”. Look at the app before you try again.
++ openSkydive cannot tell whether it pressed “E1”. Look at the app before you try again.
+
+## failed.scrollToUnsure, pill
+(as before, but)
+- title: openSkydive cannot tell whether it pressed “E1”. Look at the app before you try again.
+- openSkydive cannot tell whether it pressed “E1”. Look at the app before you try again.
++ title: openSkydive cannot tell whether the browser scrolled to “E1”. Look at the page before you try again.
++ openSkydive cannot tell whether the browser scrolled to “E1”. Look at the page before you try again.
 
 ## nothing changed
 Failed
@@ -4474,10 +4630,87 @@ data-chip: Expand · K1
 + title: Paused. Say continue, or say exit to end the task
 + Paused. Say continue, or say exit to end the task
 
-## voiceSaid.wordPaused
+## voiceSaid.stillPaused
 (as before, but)
 - title: Paused. Say continue, or say exit to end the task
 - Paused. Say continue, or say exit to end the task
++ title: Still paused. Say stop to end the task, or say continue
++ Still paused. Say stop to end the task, or say continue
+
+## voiceSaid.windowNotFound
+(as before, but)
+- title: Still paused. Say stop to end the task, or say continue
+- Still paused. Say stop to end the task, or say continue
++ title: No window by that name was found
++ No window by that name was found
+
+## voiceSaid.windowNotFoundPaused
+(as before, but)
+- title: No window by that name was found
+- No window by that name was found
++ title: No window by that name was found. Still paused: say stop to end the task, or say continue
++ No window by that name was found. Still paused: say stop to end the task, or say continue
+
+## voiceSaid.closedNone
+(as before, but)
+- title: No window by that name was found. Still paused: say stop to end the task, or say continue
+- No window by that name was found. Still paused: say stop to end the task, or say continue
++ title: Paused. No window was closed: to close it, say only that
++ Paused. No window was closed: to close it, say only that
+
+## voiceSaid.windowClosed
+(as before, but)
+- title: Paused. No window was closed: to close it, say only that
+- Paused. No window was closed: to close it, say only that
++ title: Closed E1
++ Closed E1
+
+## voiceSaid.fileExplorer
+(as before, but)
+- title: Closed E1
+- Closed E1
++ title: The File Explorer window
++ The File Explorer window
+
+## voiceSaid.windowClosedPaused
+(as before, but)
+- title: The File Explorer window
+- The File Explorer window
++ title: Closed E1. Still paused: say continue to go on
++ Closed E1. Still paused: say continue to go on
+
+## voiceSaid.windowStillOpen
+(as before, but)
+- title: Closed E1. Still paused: say continue to go on
+- Closed E1. Still paused: say continue to go on
++ title: E1 may still be open. See if it asks you something
++ E1 may still be open. See if it asks you something
+
+## voiceSaid.windowStillOpenPaused
+(as before, but)
+- title: E1 may still be open. See if it asks you something
+- E1 may still be open. See if it asks you something
++ title: E1 may still be open, so the task is paused. See if it asks you something, then say continue
++ E1 may still be open, so the task is paused. See if it asks you something, then say continue
+
+## voiceSaid.windowNotClosed
+(as before, but)
+- title: E1 may still be open, so the task is paused. See if it asks you something, then say continue
+- E1 may still be open, so the task is paused. See if it asks you something, then say continue
++ title: E1 was not closed. Say it again to close it
++ E1 was not closed. Say it again to close it
+
+## voiceSaid.windowNotClosedPaused
+(as before, but)
+- title: E1 was not closed. Say it again to close it
+- E1 was not closed. Say it again to close it
++ title: E1 was not closed, and the task is paused. Say it again, or say continue
++ E1 was not closed, and the task is paused. Say it again, or say continue
+
+## voiceSaid.wordPaused
+(as before, but)
+- title: E1 was not closed, and the task is paused. Say it again, or say continue
+- E1 was not closed, and the task is paused. Say it again, or say continue
 + title: Paused: you said stop or wait. Say continue, or press Resume
 + Paused: you said stop or wait. Say continue, or press Resume
 
@@ -4888,9 +5121,19 @@ data-chip: Collapse · K1
 - E1?
 + Continue?
 
-## ask.takeOver, panel
+## ask.closesWindow, panel
 (as before, but)
 - Continue?
++ E1 (this step may close a window in E1)
+
+## ask.unknownWindow, panel
+(as before, but)
+- E1 (this step may close a window in E1)
++ E1 (this step may close a window in an unknown app)
+
+## ask.takeOver, panel
+(as before, but)
+- E1 (this step may close a window in an unknown app)
 + Take over your mouse and keyboard to E1?
 
 ## ask.takeOverPlain, panel
@@ -4903,9 +5146,29 @@ data-chip: Collapse · K1
 - Take over your mouse and keyboard?
 + E1 The keys go to E1, the app in front now.
 
-## ask.run, panel
+## ask.shortcut, panel
 (as before, but)
 - E1 The keys go to E1, the app in front now.
++ Allow one press of E1 on your keyboard in E1 for “E1”?
+
+## ask.presses, panel
+(as before, but)
+- Allow one press of E1 on your keyboard in E1 for “E1”?
++ E1 E1 E1.
+
+## ask.pressesAgain, panel
+(as before, but)
+- E1 E1 E1.
++ E1 E1 E1. It may be pressed more than once.
+
+## ask.pressesUnread, panel
+(as before, but)
+- E1 E1 E1. It may be pressed more than once.
++ E1 It may press keys that cannot be shown before it runs.
+
+## ask.run, panel
+(as before, but)
+- E1 It may press keys that cannot be shown before it runs.
 + Run in E1: E1
 
 ## ask.runThen, panel
@@ -4983,9 +5246,14 @@ data-chip: Collapse · K1
 - E1 (in E1; what would run is not shown here)
 + E1 — E1
 
-## ask.overwrite, panel
+## ask.typesPassword, panel
 (as before, but)
 - E1 — E1
++ Type a password into the field E1 in E1
+
+## ask.overwrite, panel
+(as before, but)
+- Type a password into the field E1 in E1
 + Overwrite existing content
 
 ## ask.overwriteAt, panel
@@ -5068,9 +5336,109 @@ data-chip: Collapse · K1
 - To stop: press Esc, or move the mouse.
 + x E1 to E1, y E1 to E1 of the window's E1xE1 px picture: E1 of the window, about E1 of it
 
-## where.topLeft, panel
+## shortcut.closesAllTabs, panel
 (as before, but)
 - x E1 to E1, y E1 to E1 of the window's E1xE1 px picture: E1 of the window, about E1 of it
++ closes the window with all its tabs
+
+## shortcut.closesDocument, panel
+(as before, but)
+- closes the window with all its tabs
++ closes the tab or document
+
+## shortcut.closesDesktop, panel
+(as before, but)
+- closes the tab or document
++ closes the virtual desktop
+
+## shortcut.forcesToQuit, panel
+(as before, but)
+- closes the virtual desktop
++ forces the app in front to quit
+
+## shortcut.sendsInOutlook, panel
+(as before, but)
+- forces the app in front to quit
++ sends in Outlook and can activate Save in other apps
+
+## shortcut.discards, panel
+(as before, but)
+- sends in Outlook and can activate Save in other apps
++ discards a draft or deletes a conversation (mail)
+
+## shortcut.erasesJunk, panel
+(as before, but)
+- discards a draft or deletes a conversation (mail)
++ erases the junk mail (Mail)
+
+## shortcut.quits, panel
+(as before, but)
+- erases the junk mail (Mail)
++ quits the app
+
+## shortcut.closes, panel
+(as before, but)
+- quits the app
++ closes the window or tab
+
+## shortcut.closesAll, panel
+(as before, but)
+- closes the window or tab
++ closes all windows
+
+## shortcut.closesWindow, panel
+(as before, but)
+- closes all windows
++ closes the window
+
+## shortcut.sends, panel
+(as before, but)
+- closes the window
++ sends (mail, chat)
+
+## shortcut.deletes, panel
+(as before, but)
+- sends (mail, chat)
++ deletes (moves to Trash, deletes a message or line)
+
+## shortcut.deletesForGood, panel
+(as before, but)
+- deletes (moves to Trash, deletes a message or line)
++ deletes without the Recycle Bin
+
+## shortcut.emptiesTrash, panel
+(as before, but)
+- deletes without the Recycle Bin
++ empties the Trash
+
+## shortcut.emptiesTrashAtOnce, panel
+(as before, but)
+- empties the Trash
++ empties the Trash without asking
+
+## shortcut.logsOut, panel
+(as before, but)
+- empties the Trash without asking
++ logs out
+
+## shortcut.logsOutAtOnce, panel
+(as before, but)
+- logs out
++ logs out without asking
+
+## shortcut.locks, panel
+(as before, but)
+- logs out without asking
++ locks the screen
+
+## shortcut.forceQuit, panel
+(as before, but)
+- locks the screen
++ opens Force Quit
+
+## where.topLeft, panel
+(as before, but)
+- opens Force Quit
 + the top left
 
 ## where.topMiddle, panel
@@ -5134,10 +5502,24 @@ data-chip: Expand · K1
 + title: Continue?
 + Continue?
 
-## ask.takeOver, pill
+## ask.closesWindow, pill
 (as before, but)
 - title: Continue?
 - Continue?
++ title: E1 (this step may close a window in E1)
++ E1 (this step may close a window in E1)
+
+## ask.unknownWindow, pill
+(as before, but)
+- title: E1 (this step may close a window in E1)
+- E1 (this step may close a window in E1)
++ title: E1 (this step may close a window in an unknown app)
++ E1 (this step may close a window in an unknown app)
+
+## ask.takeOver, pill
+(as before, but)
+- title: E1 (this step may close a window in an unknown app)
+- E1 (this step may close a window in an unknown app)
 + title: Take over your mouse and keyboard to E1?
 + Take over your mouse and keyboard to E1?
 
@@ -5155,10 +5537,38 @@ data-chip: Expand · K1
 + title: E1 The keys go to E1, the app in front now.
 + E1 The keys go to E1, the app in front now.
 
-## ask.run, pill
+## ask.shortcut, pill
 (as before, but)
 - title: E1 The keys go to E1, the app in front now.
 - E1 The keys go to E1, the app in front now.
++ title: Allow one press of E1 on your keyboard in E1 for “E1”?
++ Allow one press of E1 on your keyboard in E1 for “E1”?
+
+## ask.presses, pill
+(as before, but)
+- title: Allow one press of E1 on your keyboard in E1 for “E1”?
+- Allow one press of E1 on your keyboard in E1 for “E1”?
++ title: E1 E1 E1.
++ E1 E1 E1.
+
+## ask.pressesAgain, pill
+(as before, but)
+- title: E1 E1 E1.
+- E1 E1 E1.
++ title: E1 E1 E1. It may be pressed more than once.
++ E1 E1 E1. It may be pressed more than once.
+
+## ask.pressesUnread, pill
+(as before, but)
+- title: E1 E1 E1. It may be pressed more than once.
+- E1 E1 E1. It may be pressed more than once.
++ title: E1 It may press keys that cannot be shown before it runs.
++ E1 It may press keys that cannot be shown before it runs.
+
+## ask.run, pill
+(as before, but)
+- title: E1 It may press keys that cannot be shown before it runs.
+- E1 It may press keys that cannot be shown before it runs.
 + title: Run in E1: E1
 + Run in E1: E1
 
@@ -5267,10 +5677,17 @@ data-chip: Expand · K1
 + title: E1 — E1
 + E1 — E1
 
-## ask.overwrite, pill
+## ask.typesPassword, pill
 (as before, but)
 - title: E1 — E1
 - E1 — E1
++ title: Type a password into the field E1 in E1
++ Type a password into the field E1 in E1
+
+## ask.overwrite, pill
+(as before, but)
+- title: Type a password into the field E1 in E1
+- Type a password into the field E1 in E1
 + title: Overwrite existing content
 + Overwrite existing content
 
@@ -5386,10 +5803,150 @@ data-chip: Expand · K1
 + title: x E1 to E1, y E1 to E1 of the window's E1xE1 px picture: E1 of the window, about E1 of it
 + x E1 to E1, y E1 to E1 of the window's E1xE1 px picture: E1 of the window, about E1 of it
 
-## where.topLeft, pill
+## shortcut.closesAllTabs, pill
 (as before, but)
 - title: x E1 to E1, y E1 to E1 of the window's E1xE1 px picture: E1 of the window, about E1 of it
 - x E1 to E1, y E1 to E1 of the window's E1xE1 px picture: E1 of the window, about E1 of it
++ title: closes the window with all its tabs
++ closes the window with all its tabs
+
+## shortcut.closesDocument, pill
+(as before, but)
+- title: closes the window with all its tabs
+- closes the window with all its tabs
++ title: closes the tab or document
++ closes the tab or document
+
+## shortcut.closesDesktop, pill
+(as before, but)
+- title: closes the tab or document
+- closes the tab or document
++ title: closes the virtual desktop
++ closes the virtual desktop
+
+## shortcut.forcesToQuit, pill
+(as before, but)
+- title: closes the virtual desktop
+- closes the virtual desktop
++ title: forces the app in front to quit
++ forces the app in front to quit
+
+## shortcut.sendsInOutlook, pill
+(as before, but)
+- title: forces the app in front to quit
+- forces the app in front to quit
++ title: sends in Outlook and can activate Save in other apps
++ sends in Outlook and can activate Save in other apps
+
+## shortcut.discards, pill
+(as before, but)
+- title: sends in Outlook and can activate Save in other apps
+- sends in Outlook and can activate Save in other apps
++ title: discards a draft or deletes a conversation (mail)
++ discards a draft or deletes a conversation (mail)
+
+## shortcut.erasesJunk, pill
+(as before, but)
+- title: discards a draft or deletes a conversation (mail)
+- discards a draft or deletes a conversation (mail)
++ title: erases the junk mail (Mail)
++ erases the junk mail (Mail)
+
+## shortcut.quits, pill
+(as before, but)
+- title: erases the junk mail (Mail)
+- erases the junk mail (Mail)
++ title: quits the app
++ quits the app
+
+## shortcut.closes, pill
+(as before, but)
+- title: quits the app
+- quits the app
++ title: closes the window or tab
++ closes the window or tab
+
+## shortcut.closesAll, pill
+(as before, but)
+- title: closes the window or tab
+- closes the window or tab
++ title: closes all windows
++ closes all windows
+
+## shortcut.closesWindow, pill
+(as before, but)
+- title: closes all windows
+- closes all windows
++ title: closes the window
++ closes the window
+
+## shortcut.sends, pill
+(as before, but)
+- title: closes the window
+- closes the window
++ title: sends (mail, chat)
++ sends (mail, chat)
+
+## shortcut.deletes, pill
+(as before, but)
+- title: sends (mail, chat)
+- sends (mail, chat)
++ title: deletes (moves to Trash, deletes a message or line)
++ deletes (moves to Trash, deletes a message or line)
+
+## shortcut.deletesForGood, pill
+(as before, but)
+- title: deletes (moves to Trash, deletes a message or line)
+- deletes (moves to Trash, deletes a message or line)
++ title: deletes without the Recycle Bin
++ deletes without the Recycle Bin
+
+## shortcut.emptiesTrash, pill
+(as before, but)
+- title: deletes without the Recycle Bin
+- deletes without the Recycle Bin
++ title: empties the Trash
++ empties the Trash
+
+## shortcut.emptiesTrashAtOnce, pill
+(as before, but)
+- title: empties the Trash
+- empties the Trash
++ title: empties the Trash without asking
++ empties the Trash without asking
+
+## shortcut.logsOut, pill
+(as before, but)
+- title: empties the Trash without asking
+- empties the Trash without asking
++ title: logs out
++ logs out
+
+## shortcut.logsOutAtOnce, pill
+(as before, but)
+- title: logs out
+- logs out
++ title: logs out without asking
++ logs out without asking
+
+## shortcut.locks, pill
+(as before, but)
+- title: logs out without asking
+- logs out without asking
++ title: locks the screen
++ locks the screen
+
+## shortcut.forceQuit, pill
+(as before, but)
+- title: locks the screen
+- locks the screen
++ title: opens Force Quit
++ opens Force Quit
+
+## where.topLeft, pill
+(as before, but)
+- title: opens Force Quit
+- opens Force Quit
 + title: the top left
 + the top left
 
@@ -5718,10 +6275,45 @@ data-chip: Expand · K1
 + title: Reset zoom
 + Reset zoom
 
-## step.goBack
+## step.press
 (as before, but)
 - title: Reset zoom
 - Reset zoom
++ title: Press “E1”
++ Press “E1”
+
+## step.scrollTo
+(as before, but)
+- title: Press “E1”
+- Press “E1”
++ title: Scroll to “E1”
++ Scroll to “E1”
+
+## step.tick
+(as before, but)
+- title: Scroll to “E1”
+- Scroll to “E1”
++ title: Tick “E1”
++ Tick “E1”
+
+## step.untick
+(as before, but)
+- title: Tick “E1”
+- Tick “E1”
++ title: Untick “E1”
++ Untick “E1”
+
+## step.showTab
+(as before, but)
+- title: Untick “E1”
+- Untick “E1”
++ title: Switch to the tab “E1”
++ Switch to the tab “E1”
+
+## step.goBack
+(as before, but)
+- title: Switch to the tab “E1”
+- Switch to the tab “E1”
 + title: Go back
 + Go back
 
@@ -5788,17 +6380,45 @@ data-chip: Expand · K1
 + title: Scroll down
 + Scroll down
 
-## step.scrollUp
+## step.scrollRight
 (as before, but)
 - title: Scroll down
 - Scroll down
++ title: Scroll right
++ Scroll right
+
+## step.scrollLeft
+(as before, but)
+- title: Scroll right
+- Scroll right
++ title: Scroll left
++ Scroll left
+
+## step.scrollUp
+(as before, but)
+- title: Scroll left
+- Scroll left
 + title: Scroll up
 + Scroll up
 
-## step.scrollDownLittle
+## step.keepUp
 (as before, but)
 - title: Scroll up
 - Scroll up
++ title: Keep scrolling up for up to 30 seconds
++ Keep scrolling up for up to 30 seconds
+
+## step.keepDown
+(as before, but)
+- title: Keep scrolling up for up to 30 seconds
+- Keep scrolling up for up to 30 seconds
++ title: Keep scrolling down for up to 30 seconds
++ Keep scrolling down for up to 30 seconds
+
+## step.scrollDownLittle
+(as before, but)
+- title: Keep scrolling down for up to 30 seconds
+- Keep scrolling down for up to 30 seconds
 + title: Scroll down a little
 + Scroll down a little
 
@@ -5942,10 +6562,444 @@ data-chip: Expand · K1
 + title: Switch to tab 7
 + Switch to tab 7
 
-## step.tab8
+## step.louder
 (as before, but)
 - title: Switch to tab 7
 - Switch to tab 7
++ title: Turn the volume up
++ Turn the volume up
+
+## step.quieter
+(as before, but)
+- title: Turn the volume up
+- Turn the volume up
++ title: Turn the volume down
++ Turn the volume down
+
+## step.volume
+(as before, but)
+- title: Turn the volume down
+- Turn the volume down
++ title: Set the volume
++ Set the volume
+
+## step.mute
+(as before, but)
+- title: Set the volume
+- Set the volume
++ title: Mute the sound
++ Mute the sound
+
+## step.unmute
+(as before, but)
+- title: Mute the sound
+- Mute the sound
++ title: Turn the sound on
++ Turn the sound on
+
+## step.lock
+(as before, but)
+- title: Turn the sound on
+- Turn the sound on
++ title: Lock the screen
++ Lock the screen
+
+## step.useHeadphones
+(as before, but)
+- title: Lock the screen
+- Lock the screen
++ title: Use the headphones for sound
++ Use the headphones for sound
+
+## step.useSpeakers
+(as before, but)
+- title: Use the headphones for sound
+- Use the headphones for sound
++ title: Use the speakers for sound
++ Use the speakers for sound
+
+## step.dndOn
+(as before, but)
+- title: Use the speakers for sound
+- Use the speakers for sound
++ title: Turn Do Not Disturb on
++ Turn Do Not Disturb on
+
+## step.dndOff
+(as before, but)
+- title: Turn Do Not Disturb on
+- Turn Do Not Disturb on
++ title: Turn Do Not Disturb off
++ Turn Do Not Disturb off
+
+## step.sleep
+(as before, but)
+- title: Turn Do Not Disturb off
+- Turn Do Not Disturb off
++ title: Put the computer to sleep
++ Put the computer to sleep
+
+## step.wifiOn
+(as before, but)
+- title: Put the computer to sleep
+- Put the computer to sleep
++ title: Turn Wi-Fi on
++ Turn Wi-Fi on
+
+## step.wifiOff
+(as before, but)
+- title: Turn Wi-Fi on
+- Turn Wi-Fi on
++ title: Turn Wi-Fi off
++ Turn Wi-Fi off
+
+## step.wifiOffAsked
+(as before, but)
+- title: Turn Wi-Fi off
+- Turn Wi-Fi off
++ title: Turn Wi-Fi off, even though Cloud voice and the model stop working without another network connection
++ Turn Wi-Fi off, even though Cloud voice and the model stop working without another network connection
+
+## step.bluetoothOn
+(as before, but)
+- title: Turn Wi-Fi off, even though Cloud voice and the model stop working without another network connection
+- Turn Wi-Fi off, even though Cloud voice and the model stop working without another network connection
++ title: Turn Bluetooth on
++ Turn Bluetooth on
+
+## step.bluetoothOff
+(as before, but)
+- title: Turn Bluetooth on
+- Turn Bluetooth on
++ title: Turn Bluetooth off
++ Turn Bluetooth off
+
+## step.bluetoothOffAsked
+(as before, but)
+- title: Turn Bluetooth off
+- Turn Bluetooth off
++ title: Turn Bluetooth off, even though a Bluetooth keyboard, mouse or headset disconnects
++ Turn Bluetooth off, even though a Bluetooth keyboard, mouse or headset disconnects
+
+## step.brighter
+(as before, but)
+- title: Turn Bluetooth off, even though a Bluetooth keyboard, mouse or headset disconnects
+- Turn Bluetooth off, even though a Bluetooth keyboard, mouse or headset disconnects
++ title: Turn the screen brightness up
++ Turn the screen brightness up
+
+## step.dimmer
+(as before, but)
+- title: Turn the screen brightness up
+- Turn the screen brightness up
++ title: Turn the screen brightness down
++ Turn the screen brightness down
+
+## step.brightness
+(as before, but)
+- title: Turn the screen brightness down
+- Turn the screen brightness down
++ title: Set the screen brightness
++ Set the screen brightness
+
+## step.screenshot
+(as before, but)
+- title: Set the screen brightness
+- Set the screen brightness
++ title: Take a screenshot of all displays
++ Take a screenshot of all displays
+
+## step.macScreenshot
+(as before, but)
+- title: Take a screenshot of all displays
+- Take a screenshot of all displays
++ title: Take a screenshot of the main display
++ Take a screenshot of the main display
+
+## step.scheduleTimer
+(as before, but)
+- title: Take a screenshot of the main display
+- Take a screenshot of the main display
++ title: Set a timer for E1 seconds
++ Set a timer for E1 seconds
+
+## step.scheduleReminder
+(as before, but)
+- title: Set a timer for E1 seconds
+- Set a timer for E1 seconds
++ title: Set a reminder in E1 seconds
++ Set a reminder in E1 seconds
+
+## step.scheduleAlarm
+(as before, but)
+- title: Set a reminder in E1 seconds
+- Set a reminder in E1 seconds
++ title: Set an alarm for E1
++ Set an alarm for E1
+
+## step.scheduleList
+(as before, but)
+- title: Set an alarm for E1
+- Set an alarm for E1
++ title: List timers, alarms and reminders
++ List timers, alarms and reminders
+
+## step.scheduleRemaining
+(as before, but)
+- title: List timers, alarms and reminders
+- List timers, alarms and reminders
++ title: Check the remaining time
++ Check the remaining time
+
+## step.scheduleStop
+(as before, but)
+- title: Check the remaining time
+- Check the remaining time
++ title: Stop the timer
++ Stop the timer
+
+## step.scheduleSnoozeTimer
+(as before, but)
+- title: Stop the timer
+- Stop the timer
++ title: Snooze the timer for nine minutes
++ Snooze the timer for nine minutes
+
+## step.scheduleSnooze
+(as before, but)
+- title: Snooze the timer for nine minutes
+- Snooze the timer for nine minutes
++ title: Snooze the alarm for nine minutes
++ Snooze the alarm for nine minutes
+
+## step.macTheme
+(as before, but)
+- title: Snooze the alarm for nine minutes
+- Snooze the alarm for nine minutes
++ title: Allow System Events to change the Mac appearance (E1) when macOS asks next
++ Allow System Events to change the Mac appearance (E1) when macOS asks next
+
+## step.macMusic
+(as before, but)
+- title: Allow System Events to change the Mac appearance (E1) when macOS asks next
+- Allow System Events to change the Mac appearance (E1) when macOS asks next
++ title: Allow openSkydive to control E1 for “E1” when macOS asks next
++ Allow openSkydive to control E1 for “E1” when macOS asks next
+
+## step.darkOn
+(as before, but)
+- title: Allow openSkydive to control E1 for “E1” when macOS asks next
+- Allow openSkydive to control E1 for “E1” when macOS asks next
++ title: Turn dark mode on
++ Turn dark mode on
+
+## step.darkOff
+(as before, but)
+- title: Turn dark mode on
+- Turn dark mode on
++ title: Turn dark mode off
++ Turn dark mode off
+
+## step.musicPlay
+(as before, but)
+- title: Turn dark mode off
+- Turn dark mode off
++ title: Play the music
++ Play the music
+
+## step.musicPause
+(as before, but)
+- title: Play the music
+- Play the music
++ title: Pause the music
++ Pause the music
+
+## step.musicNext
+(as before, but)
+- title: Pause the music
+- Pause the music
++ title: Next song
++ Next song
+
+## step.musicPrevious
+(as before, but)
+- title: Next song
+- Next song
++ title: Previous song
++ Previous song
+
+## step.fullScreenWindow
+(as before, but)
+- title: Previous song
+- Previous song
++ title: Show the front window full screen
++ Show the front window full screen
+
+## step.leaveFullScreenWindow
+(as before, but)
+- title: Show the front window full screen
+- Show the front window full screen
++ title: Leave full screen
++ Leave full screen
+
+## step.windowPair
+(as before, but)
+- title: Leave full screen
+- Leave full screen
++ title: Put “E1” on the left and “E1” on the right
++ Put “E1” on the left and “E1” on the right
+
+## step.nextWindow
+(as before, but)
+- title: Put “E1” on the left and “E1” on the right
+- Put “E1” on the left and “E1” on the right
++ title: Switch to the next window
++ Switch to the next window
+
+## step.minimizeWindow
+(as before, but)
+- title: Switch to the next window
+- Switch to the next window
++ title: Minimize the front window
++ Minimize the front window
+
+## step.maximizeWindow
+(as before, but)
+- title: Minimize the front window
+- Minimize the front window
++ title: Maximize the front window
++ Maximize the front window
+
+## step.restoreWindow
+(as before, but)
+- title: Maximize the front window
+- Maximize the front window
++ title: Restore the front window
++ Restore the front window
+
+## step.leftWindow
+(as before, but)
+- title: Restore the front window
+- Restore the front window
++ title: Move the front window to the left half
++ Move the front window to the left half
+
+## step.rightWindow
+(as before, but)
+- title: Move the front window to the left half
+- Move the front window to the left half
++ title: Move the front window to the right half
++ Move the front window to the right half
+
+## step.backWindow
+(as before, but)
+- title: Move the front window to the right half
+- Move the front window to the right half
++ title: Undo the last window move
++ Undo the last window move
+
+## step.otherWindow
+(as before, but)
+- title: Undo the last window move
+- Undo the last window move
++ title: Move the front window to the other screen
++ Move the front window to the other screen
+
+## step.switchApp
+(as before, but)
+- title: Move the front window to the other screen
+- Move the front window to the other screen
++ title: Switch to “E1”
++ Switch to “E1”
+
+## step.closeAppWindow
+(as before, but)
+- title: Switch to “E1”
+- Switch to “E1”
++ title: Close the window of “E1”
++ Close the window of “E1”
+
+## step.hideApp
+(as before, but)
+- title: Close the window of “E1”
+- Close the window of “E1”
++ title: Hide “E1”
++ Hide “E1”
+
+## step.createFolder
+(as before, but)
+- title: Hide “E1”
+- Hide “E1”
++ title: Create “E1” in Downloads
++ Create “E1” in Downloads
+
+## step.openFolder
+(as before, but)
+- title: Create “E1” in Downloads
+- Create “E1” in Downloads
++ title: Open “E1”
++ Open “E1”
+
+## step.zipSelected
+(as before, but)
+- title: Open “E1”
+- Open “E1”
++ title: Zip the selected file in Downloads
++ Zip the selected file in Downloads
+
+## step.renameSelected
+(as before, but)
+- title: Zip the selected file in Downloads
+- Zip the selected file in Downloads
++ title: Rename the selected download to “E1”
++ Rename the selected download to “E1”
+
+## step.showDownload
+(as before, but)
+- title: Rename the selected download to “E1”
+- Rename the selected download to “E1”
++ title: Show the latest download
++ Show the latest download
+
+## step.showScreenshot
+(as before, but)
+- title: Show the latest download
+- Show the latest download
++ title: Show the latest screenshot
++ Show the latest screenshot
+
+## step.openSite
+(as before, but)
+- title: Show the latest screenshot
+- Show the latest screenshot
++ title: Open a website
++ Open a website
+
+## step.searchSite
+(as before, but)
+- title: Open a website
+- Open a website
++ title: Search a website
++ Search a website
+
+## step.volumeKeys
+(as before, but)
+- title: Search a website
+- Search a website
++ title: the volume keys
++ the volume keys
+
+## step.muteKey
+(as before, but)
+- title: the volume keys
+- the volume keys
++ title: the mute key
++ the mute key
+
+## step.tab8
+(as before, but)
+- title: the mute key
+- the mute key
 + title: Switch to tab 8
 + Switch to tab 8
 
@@ -6025,14 +7079,89 @@ data-chip: Collapse · K1
 - Zoomed out.
 + Reset zoom.
 
-## done.shortcutSent
+## done.menuSent
 (as before, but)
 - Reset zoom.
++ Menu command sent.
+
+## done.guideHistory
+(as before, but)
+- Menu command sent.
++ Choose E1 from the History menu.
+
+## done.pressed
+(as before, but)
+- Choose E1 from the History menu.
++ Pressed “E1”.
+
+## done.controlChanged
+(as before, but)
+- Pressed “E1”.
++ Not run: “E1” changed before it was pressed.
+
+## done.scrolledTo
+(as before, but)
+- Not run: “E1” changed before it was pressed.
++ “E1” is in view.
+
+## done.scrollToAsked
+(as before, but)
+- “E1” is in view.
++ Asked the browser to scroll to “E1”. openSkydive did not confirm that it is in view.
+
+## done.scrollToChanged
+(as before, but)
+- Asked the browser to scroll to “E1”. openSkydive did not confirm that it is in view.
++ Not scrolled: “E1” changed before the request.
+
+## done.ticked
+(as before, but)
+- Not scrolled: “E1” changed before the request.
++ “E1” is ticked.
+
+## done.unticked
+(as before, but)
+- “E1” is ticked.
++ “E1” is not ticked any more.
+
+## done.alreadyTicked
+(as before, but)
+- “E1” is not ticked any more.
++ “E1” is already ticked. Nothing was pressed.
+
+## done.alreadyUnticked
+(as before, but)
+- “E1” is already ticked. Nothing was pressed.
++ “E1” is not ticked. Nothing was pressed.
+
+## done.tabShown
+(as before, but)
+- “E1” is not ticked. Nothing was pressed.
++ Switched to the tab “E1”.
+
+## done.tabShowing
+(as before, but)
+- Switched to the tab “E1”.
++ The tab “E1” is already showing.
+
+## done.notSeen
+(as before, but)
+- The tab “E1” is already showing.
++ Pressed “E1”. openSkydive could not see a change.
+
+## done.shortcutSent
+(as before, but)
+- Pressed “E1”. openSkydive could not see a change.
 + Shortcut sent.
+
+## done.notMoved
+(as before, but)
+- Shortcut sent.
++ Scroll sent. Movement unconfirmed.
 
 ## done.dryRun
 (as before, but)
-- Shortcut sent.
+- Scroll sent. Movement unconfirmed.
 + Dry run: E1 (nothing clicked or pressed).
 
 ## done.guide
@@ -6040,39 +7169,39 @@ data-chip: Collapse · K1
 - Dry run: E1 (nothing clicked or pressed).
 + Press E1 to E1.
 
-## done.guideTimes
+## done.guideWheel
 (as before, but)
 - Press E1 to E1.
-+ Press E1 E1 times to E1.
++ Turn the mouse wheel or use the trackpad to E1.
 
 ## done.skipped
 (as before, but)
-- Press E1 E1 times to E1.
+- Turn the mouse wheel or use the trackpad to E1.
 + Skipped: E1.
 
 ## done.windowUnread
 (as before, but)
 - Skipped: E1.
-+ Not run: the target window could not be verified before sending the shortcut.
++ Not run: the target window could not be verified before anything was sent.
 
 ## done.windowChanged
 (as before, but)
-- Not run: the target window could not be verified before sending the shortcut.
-+ Not run: the target window changed before the shortcut was sent.
+- Not run: the target window could not be verified before anything was sent.
++ Not run: the target window changed before anything was sent.
 
 ## done.titleChanged
 (as before, but)
-- Not run: the target window changed before the shortcut was sent.
-+ Not run: the target window title changed before the shortcut was sent.
+- Not run: the target window changed before anything was sent.
++ Not run: the target window title changed before anything was sent.
 
 ## done.windowsChanged
 (as before, but)
-- Not run: the target window title changed before the shortcut was sent.
-+ Not run: the browser windows changed before the shortcut was sent.
+- Not run: the target window title changed before anything was sent.
++ Not run: the browser windows changed before anything was sent.
 
 ## done.otherApp
 (as before, but)
-- Not run: the browser windows changed before the shortcut was sent.
+- Not run: the browser windows changed before anything was sent.
 + Not run: Private mode shares another app than the target window.
 
 ## done.incomplete
@@ -6107,11 +7236,16 @@ data-chip: Collapse · K1
 + 
 + E1
 
-## done.notCleared
+## done.clickedUnasked
 (as before, but)
 - E1
 - 
 - E1
++ A step may have clicked E1 (text on the screen), which was not planned. Look at the app.
+
+## done.notCleared
+(as before, but)
+- A step may have clicked E1 (text on the screen), which was not planned. Look at the app.
 + openSkydive could not confirm that the computer-use driver ended what this task's code left running. If the computer does something you did not ask for, press Stop, or quit and restart openSkydive.
 
 ## done.withheld
@@ -6122,26 +7256,26 @@ data-chip: Collapse · K1
 ## done.privateNow
 (as before, but)
 - openSkydive could not go on: its computer-use helper did not confirm that it restarted, so a step of this run might have clicked. Start the task again. If this message comes back, quit and restart openSkydive.
-+ Not run: Private mode turned on before the shortcut was sent.
++ Not run: Private mode turned on before anything was sent.
 
 ## done.interrupted
 (as before, but)
-- Not run: Private mode turned on before the shortcut was sent.
-+ Not run: the task was interrupted before the shortcut was sent.
+- Not run: Private mode turned on before anything was sent.
++ Not run: the task was interrupted before anything was sent.
 
 ## done.notSent
 (as before, but)
-- Not run: the task was interrupted before the shortcut was sent.
-+ Not run: E1. The shortcut was not sent.
+- Not run: the task was interrupted before anything was sent.
++ Not run: E1. Nothing was sent.
 
 ## done.lateCheck
 (as before, but)
-- Not run: E1. The shortcut was not sent.
-+ Not run: timed out verifying the target window before sending the shortcut.
+- Not run: E1. Nothing was sent.
++ Not run: timed out verifying the target window before anything was sent.
 
 ## done.goBack
 (as before, but)
-- Not run: timed out verifying the target window before sending the shortcut.
+- Not run: timed out verifying the target window before anything was sent.
 + Went back.
 
 ## done.goForward
@@ -6189,14 +7323,34 @@ data-chip: Collapse · K1
 - Showed the browser history.
 + Scrolled down.
 
-## done.scrollUp
+## done.scrollRight
 (as before, but)
 - Scrolled down.
++ Scrolled right.
+
+## done.scrollLeft
+(as before, but)
+- Scrolled right.
++ Scrolled left.
+
+## done.scrollUp
+(as before, but)
+- Scrolled left.
 + Scrolled up.
+
+## done.keptUp
+(as before, but)
+- Scrolled up.
++ Scrolled up and stopped.
+
+## done.keptDown
+(as before, but)
+- Scrolled up and stopped.
++ Scrolled down and stopped.
 
 ## done.scrollDownLittle
 (as before, but)
-- Scrolled up.
+- Scrolled down and stopped.
 + Scrolled down a little.
 
 ## done.scrollUpLittle
@@ -6304,9 +7458,425 @@ data-chip: Collapse · K1
 - Switched to tab 7.
 + Switched to tab 8.
 
-## undo.putBack
+## done.volume
 (as before, but)
 - Switched to tab 8.
++ The volume is at E1%.
+
+## done.muted
+(as before, but)
+- The volume is at E1%.
++ The computer's sound is muted. Your microphone setting is unchanged.
+
+## done.unmuted
+(as before, but)
+- The computer's sound is muted. Your microphone setting is unchanged.
++ The computer's sound is on. Your microphone did not change.
+
+## done.time
+(as before, but)
+- The computer's sound is on. Your microphone did not change.
++ It is E1.
+
+## done.forecast
+(as before, but)
+- It is E1.
++ E1 at E1 UTC, E1 °C. Hourly precipitation, E1 mm. MET Norway.
+
+## done.noForecast
+(as before, but)
+- E1 at E1 UTC, E1 °C. Hourly precipitation, E1 mm. MET Norway.
++ The MET Norway forecast is unavailable.
+
+## done.weatherPreview
+(as before, but)
+- The MET Norway forecast is unavailable.
++ Preview a weather request for E1 from MET Norway.
+
+## done.cityTime
+(as before, but)
+- Preview a weather request for E1 from MET Norway.
++ E1, E1.
+
+## done.timeUnavailable
+(as before, but)
+- E1, E1.
++ I could not check the time again.
+
+## done.datePassed
+(as before, but)
+- I could not check the time again.
++ E1 has passed.
+
+## done.dayUntil
+(as before, but)
+- E1 has passed.
++ E1 day until E1.
+
+## done.daysUntil
+(as before, but)
+- E1 day until E1.
++ E1 days until E1.
+
+## done.today1
+(as before, but)
+- E1 days until E1.
++ Today is Monday, E1.
+
+## done.today2
+(as before, but)
+- Today is Monday, E1.
++ Today is Tuesday, E1.
+
+## done.today3
+(as before, but)
+- Today is Tuesday, E1.
++ Today is Wednesday, E1.
+
+## done.today4
+(as before, but)
+- Today is Wednesday, E1.
++ Today is Thursday, E1.
+
+## done.today5
+(as before, but)
+- Today is Thursday, E1.
++ Today is Friday, E1.
+
+## done.today6
+(as before, but)
+- Today is Friday, E1.
++ Today is Saturday, E1.
+
+## done.today7
+(as before, but)
+- Today is Saturday, E1.
++ Today is Sunday, E1.
+
+## done.result
+(as before, but)
+- Today is Sunday, E1.
++ E1.
+
+## done.lock
+(as before, but)
+- E1.
++ Screen locked.
+
+## done.useHeadphones
+(as before, but)
+- Screen locked.
++ The sound output is set to the headphones.
+
+## done.useSpeakers
+(as before, but)
+- The sound output is set to the headphones.
++ The sound output is set to the speakers.
+
+## done.dndOn
+(as before, but)
+- The sound output is set to the speakers.
++ Do Not Disturb is on.
+
+## done.dndOff
+(as before, but)
+- Do Not Disturb is on.
++ Do Not Disturb is off.
+
+## done.sleep
+(as before, but)
+- Do Not Disturb is off.
++ The computer was asked to sleep.
+
+## done.wifiOn
+(as before, but)
+- The computer was asked to sleep.
++ Wi-Fi is on.
+
+## done.wifiOff
+(as before, but)
+- Wi-Fi is on.
++ Wi-Fi is off.
+
+## done.bluetoothOn
+(as before, but)
+- Wi-Fi is off.
++ Bluetooth is on.
+
+## done.bluetoothOff
+(as before, but)
+- Bluetooth is on.
++ Bluetooth is off.
+
+## done.brightness
+(as before, but)
+- Bluetooth is off.
++ The screen brightness is at E1%.
+
+## done.screenshot
+(as before, but)
+- The screen brightness is at E1%.
++ Saved E1 in E1.
+
+## done.scheduleTimer
+(as before, but)
+- Saved E1 in E1.
++ Timer set.
+
+## done.scheduleReminder
+(as before, but)
+- Timer set.
++ Reminder set.
+
+## done.scheduleAlarm
+(as before, but)
+- Reminder set.
++ Alarm set.
+
+## done.scheduleDetails
+(as before, but)
+- Alarm set.
++ Scheduled items E1.
++ Timers E1.
++ Alarms E1.
++ Reminders E1.
+
+## done.scheduleList
+(as before, but)
+- Scheduled items E1.
+- Timers E1.
+- Alarms E1.
+- Reminders E1.
++ You have E1 scheduled items.
+
+## done.scheduleRemaining
+(as before, but)
+- You have E1 scheduled items.
++ Time left in seconds is E1.
+
+## done.scheduleStop
+(as before, but)
+- Time left in seconds is E1.
++ Timer stopped.
+
+## done.scheduleSnoozeTimer
+(as before, but)
+- Timer stopped.
++ The timer will ring again in nine minutes.
+
+## done.scheduleSnooze
+(as before, but)
+- The timer will ring again in nine minutes.
++ The alarm will ring again in nine minutes.
+
+## done.noThemeAccess
+(as before, but)
+- The alarm will ring again in nine minutes.
++ System Events is unavailable. Check System Settings → Privacy & Security → Automation.
+
+## done.noCaptureAccess
+(as before, but)
+- System Events is unavailable. Check System Settings → Privacy & Security → Automation.
++ The screen helper is unavailable. Check Screen Recording in System Settings.
+
+## done.noMacPlayer
+(as before, but)
+- The screen helper is unavailable. Check Screen Recording in System Settings.
++ Open just one player, Music or Spotify.
+
+## done.noMusicAccess
+(as before, but)
+- Open just one player, Music or Spotify.
++ Check access to E1 in System Settings → Privacy & Security → Automation.
+
+## done.darkOn
+(as before, but)
+- Check access to E1 in System Settings → Privacy & Security → Automation.
++ Dark mode is on.
+
+## done.darkOff
+(as before, but)
+- Dark mode is on.
++ Dark mode is off.
+
+## done.musicPlay
+(as before, but)
+- Dark mode is off.
++ The music is playing.
+
+## done.musicPause
+(as before, but)
+- The music is playing.
++ The music is paused.
+
+## done.musicNext
+(as before, but)
+- The music is paused.
++ Requested the next song.
+
+## done.musicPrevious
+(as before, but)
+- Requested the next song.
++ Requested the previous song.
+
+## done.fullScreenWindow
+(as before, but)
+- Requested the previous song.
++ The window is full screen.
+
+## done.leaveFullScreenWindow
+(as before, but)
+- The window is full screen.
++ Left full screen.
+
+## done.windowPair
+(as before, but)
+- Left full screen.
++ “E1” is on the left and “E1” on the right.
+
+## done.nextWindow
+(as before, but)
+- “E1” is on the left and “E1” on the right.
++ Switched to the next window.
+
+## done.minimizeWindow
+(as before, but)
+- Switched to the next window.
++ Minimized the window.
+
+## done.maximizeWindow
+(as before, but)
+- Minimized the window.
++ Maximized the window.
+
+## done.restoreWindow
+(as before, but)
+- Maximized the window.
++ Restored the window.
+
+## done.leftWindow
+(as before, but)
+- Restored the window.
++ Moved the window to the left half.
+
+## done.rightWindow
+(as before, but)
+- Moved the window to the left half.
++ Moved the window to the right half.
+
+## done.backWindow
+(as before, but)
+- Moved the window to the right half.
++ Returned the window to its previous position.
+
+## done.otherWindow
+(as before, but)
+- Returned the window to its previous position.
++ Moved the window to the other screen.
+
+## done.maximizeAlready
+(as before, but)
+- Moved the window to the other screen.
++ The window is already maximized.
+
+## done.leftAlready
+(as before, but)
+- The window is already maximized.
++ The window is already on the left half.
+
+## done.rightAlready
+(as before, but)
+- The window is already on the left half.
++ The window is already on the right half.
+
+## done.switchedApp
+(as before, but)
+- The window is already on the right half.
++ Switched to “E1”.
+
+## done.hiddenApp
+(as before, but)
+- Switched to “E1”.
++ Hid “E1”.
+
+## done.folderCreated
+(as before, but)
+- Hid “E1”.
++ Created “E1” in Downloads.
+
+## done.folderOpened
+(as before, but)
+- Created “E1” in Downloads.
++ Opening “E1”.
+
+## done.zipSelected
+(as before, but)
+- Opening “E1”.
++ Created a ZIP in Downloads.
+
+## done.renameSelected
+(as before, but)
+- Created a ZIP in Downloads.
++ Renamed to “E1” and kept the extension.
+
+## done.showDownload
+(as before, but)
+- Renamed to “E1” and kept the extension.
++ Showing the latest download.
+
+## done.showScreenshot
+(as before, but)
+- Showing the latest download.
++ Showing the latest screenshot.
+
+## done.siteOpened
+(as before, but)
+- Showing the latest screenshot.
++ Opening E1 in your browser.
+
+## done.siteSearched
+(as before, but)
+- Opening E1 in your browser.
++ Searching E1 in your browser.
+
+## folder.home-folder
+(as before, but)
+- Searching E1 in your browser.
++ Opening “Home”.
+
+## folder.desktop-folder
+(as before, but)
+- Opening “Home”.
++ Opening “Desktop”.
+
+## folder.downloads
+(as before, but)
+- Opening “Desktop”.
++ Opening “Downloads”.
+
+## folder.documents
+(as before, but)
+- Opening “Downloads”.
++ Opening “Documents”.
+
+## folder.pictures
+(as before, but)
+- Opening “Documents”.
++ Opening “Pictures”.
+
+## folder.music
+(as before, but)
+- Opening “Pictures”.
++ Opening “Music”.
+
+## folder.videos
+(as before, but)
+- Opening “Music”.
++ Opening “Videos”.
+
+## undo.putBack
+(as before, but)
+- Opening “Videos”.
 + Put back the text in E1.
 
 ## undo.already

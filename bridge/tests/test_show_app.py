@@ -2,16 +2,22 @@
 mode leaves it where it is."""
 
 import asyncio
+import ctypes
+import sys
+import threading
+import time
+from pathlib import Path
 
 import pytest
 
-from openskydive_bridge import foreground
-from openskydive_bridge.arbiter import Arbiter
+from openskydive_bridge import driver_patches, foreground
+from openskydive_bridge.arbiter import Action, Arbiter, Signal, resume_button, stop, voice_soft_hold
 from openskydive_bridge.authorizer import Authorizer
 from openskydive_bridge.confirmation import Confirmations
 from openskydive_bridge.foreground import MacShow, WindowsShow, pick_window, running_bundle
 from openskydive_bridge.gate import Gate
 from openskydive_bridge.hands_off import HandsOff
+from openskydive_bridge.plan_runner import Reply
 from openskydive_bridge.run import Run
 from openskydive_bridge.scope import EveryApp, OneApp
 
@@ -32,7 +38,7 @@ class Shown:
     def __init__(self, answer=True):
         self.calls, self.answer = [], answer
 
-    def __call__(self, name, titles=()):
+    def __call__(self, name, titles, wanted):
         self.calls.append((name, titles))
         if isinstance(self.answer, Exception):
             raise self.answer
@@ -142,7 +148,7 @@ async def test_paused_while_it_is_brought_forward_your_app_comes_back_and_the_st
     front, release, called = Front(front=7), threading.Event(), asyncio.Event()
     loop = asyncio.get_running_loop()
 
-    def show(name, titles=()):
+    def show(name, titles, wanted):
         loop.call_soon_threadsafe(called.set)
         release.wait(2)
         front.now = 42
@@ -165,7 +171,7 @@ async def test_paused_by_your_hands_your_focus_is_left_alone():
     front, release, called = Front(front=7), threading.Event(), asyncio.Event()
     loop = asyncio.get_running_loop()
 
-    def show(name, titles=()):
+    def show(name, titles, wanted):
         loop.call_soon_threadsafe(called.set)
         front.now = 42
         release.wait(2)
@@ -181,8 +187,6 @@ async def test_paused_by_your_hands_your_focus_is_left_alone():
 
 
 def pause_signal():
-    from openskydive_bridge.arbiter import Action, Signal
-
     return Signal("button", Action.PAUSE, 1, "Paused")
 
 
@@ -239,7 +243,7 @@ async def test_with_the_agent_working_in_the_background_nothing_is_shown():
 async def test_your_app_is_read_before_the_agents_is_shown_so_it_is_brought_back_at_the_end():
     front = Front(front=7)  # your app
 
-    def show(name, titles=()):
+    def show(name, titles, wanted):
         front.now = 42  # the agent's app
         return True
 
@@ -294,18 +298,14 @@ def test_an_app_with_no_window_openskydive_itself_or_one_not_running_is_not_foun
     assert running_bundle(LISTING, name) is None
 
 
-def test_on_macos_the_app_is_brought_forward_by_opening_its_bundle(monkeypatch):
+def test_on_macos_the_running_app_is_brought_forward_by_its_bundle(monkeypatch):
     monkeypatch.setattr(foreground, "_lsappinfo", lambda *args: LISTING if args == ("list",) else "")
-    opened = []
-
-    def run(command, **kwargs):
-        opened.append(command)
-        return foreground.subprocess.CompletedProcess(command, 0)
-
-    monkeypatch.setattr(foreground.subprocess, "run", run)
+    brought = []
+    monkeypatch.setattr(foreground.mac_activation, "bring_forward", lambda path, wanted, within: brought.append(path))
     assert MacShow()("Notes")
     assert not MacShow()("Calculator")  # not running: not started here
-    assert opened == [["/usr/bin/open", "-a", "/System/Applications/Notes.app"]]
+    assert not MacShow()("Notes", (), lambda: False)  # stopped while it was looked up
+    assert brought == ["/System/Applications/Notes.app"]
 
 
 def test_on_macos_and_windows_something_shows_apps_and_elsewhere_nothing():
@@ -328,6 +328,89 @@ def test_the_window_is_picked_by_its_program_and_titles_never_by_a_title_that_on
     others = [(0x50, "Untitled", "winword"), (0x60, "Notes - Google Docs", "chrome"), (0x70, "Untitled", "notes")]
     assert pick_window(others, "Notes") == 0x70  # its own program first, though another's window has the title
     assert pick_window(others[:2], "Notes") is None
+
+
+REGISTERED = {0x10: ("openSkydive",), 0x20: ("Notepad", "Vendor.Notepad"), 0x30: ("Rechner", "Vendor.Calculator!App"),
+              0x50: ("Microsoft Edge", "MSEdge"), 0x51: ("Microsoft Edge", "MSEdge"), 0x60: ("Mail", "Vendor.Mail")}
+
+
+def test_an_app_is_found_by_the_name_computer_use_gives_it_whatever_its_program_and_its_titles_now():
+    windows = [(0x60, "Microsoft Edge", "chrome"), (0x50, "New page", "msedge"), (0x51, "Another page", "msedge"),
+               (0x30, "Rechner", "ApplicationFrameHost"), (0x20, "Untitled", "notepad")]
+
+    def pick(name, *titles):
+        return pick_window(windows, name, titles, lambda window: REGISTERED[window])
+
+    assert pick("Microsoft Edge", "A page that was there before") == 0x50  # not the page of that title in another app
+    assert pick("Microsoft Edge", "Microsoft Edge") == 0x50  # nor a window in front that is titled so
+    assert pick("Microsoft Edge", "Another page") == 0x51
+    assert pick("vendor.calculator!app") == 0x30 and pick("Notepad") == 0x20
+    assert pick("Edge") is None  # only a part of the name
+
+
+def test_a_title_is_compared_as_computer_use_shortens_it():
+    long = "A  long title " + "x" * 80
+    windows = [(0x20, "Other", "notepad"), (0x21, long, "notepad")]
+    assert pick_window(windows, "Notepad", ("A long title " + "x" * 50 + "…",)) == 0x21
+
+
+def test_the_windows_names_are_asked_for_only_when_no_program_has_the_name():
+    def never(window):
+        raise AssertionError("asked")
+
+    assert pick_window(WINDOWS, "Notepad", (), never) == 0x20
+
+
+def test_on_windows_a_browser_on_another_page_than_when_it_was_listed_is_brought_forward():
+    user32 = User32()
+    show = WindowsShow(user32, object(), windows=lambda: [(0x50, "New page", "msedge")],
+                       names_of=lambda window: REGISTERED[window], ask=NewProcess(user32))
+    assert show("Microsoft Edge", ("First page",)) and user32.front == 0x50
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows names its windows' apps")
+def test_on_windows_a_window_says_the_app_it_belongs_to():
+
+    from openskydive_bridge.window_app import names_of_window
+
+    user32 = ctypes.windll.user32
+    user32.CreateWindowExW.restype = user32.GetShellWindow.restype = ctypes.c_void_p
+    user32.CreateWindowExW.argtypes = [ctypes.c_uint32, ctypes.c_wchar_p, ctypes.c_wchar_p, ctypes.c_uint32,
+                                       *[ctypes.c_int] * 4, *[ctypes.c_void_p] * 4]
+    window = user32.CreateWindowExW(0, "STATIC", "never shown", 0, 0, 0, 0, 0, None, None, None, None)
+    assert window
+    try:
+        assert names_of_window(window) == ()  # none was given
+        _give_app_id(window, "Microsoft.Windows.Explorer")
+        names = names_of_window(window)
+        assert names[-1] == "Microsoft.Windows.Explorer" and all(names)
+        _give_app_id(window, "OpenSkydive.Test.NotRegistered")
+        assert names_of_window(window) == ("OpenSkydive.Test.NotRegistered",)
+    finally:
+        user32.DestroyWindow(ctypes.c_void_p(window))
+    assert names_of_window(0) == ()
+
+
+def test_an_apps_id_is_never_looked_up_as_a_path():
+    from openskydive_bridge.window_app import _registered_name
+
+    for path in ("C:\\app.exe", "folder/app", "shell:Startup"):
+        assert _registered_name(None, None, path) is None  # with no shell to ask, asking would fail
+
+
+def _give_app_id(window, app):
+    from ctypes import byref, c_void_p
+
+    from openskydive_bridge import window_app as w
+
+    ctypes.windll.ole32.CoInitializeEx(None, 0)
+    store, value = c_void_p(), w._Value(kind=w._TEXT)
+    text = ctypes.create_unicode_buffer(app)
+    value.text = ctypes.addressof(text)
+    assert ctypes.windll.shell32.SHGetPropertyStoreForWindow(c_void_p(window), byref(w._guid(w._PROPERTY_STORE)), byref(store)) == 0
+    with w._given_back(store):
+        assert w._call(store, 6, byref(w._Key(w._guid(w._APP_ID), w._APP_ID_PLACE)), byref(value)) == 0  # SetValue
+    ctypes.windll.ole32.CoUninitialize()
 
 
 class User32:
@@ -356,50 +439,253 @@ class User32:
     def GetWindowThreadProcessId(self, window, pid):  # noqa: N802
         return 555
 
-    def AttachThreadInput(self, mine, theirs, join):  # noqa: N802
-        self.calls.append(("AttachThreadInput", mine, theirs, join))
+
+class NewProcess:
+    """Stands in for the driver's short program: Windows grants it the call, unless ``refused``. ``starts``: whether
+    there is such a program, and it could be started."""
+
+    def __init__(self, user32, refused=False, starts=True):
+        self.user32, self.refused, self.starts, self.asked = user32, refused, starts, []
+
+    def __call__(self, target, front, wanted):
+        if not self.starts:
+            return False
+        self.asked.append((target, front))
+        if not self.refused and self.user32.front == front:
+            self.user32.front = target
         return True
 
-    def BringWindowToTop(self, window):  # noqa: N802
-        self.calls.append(("BringWindowToTop", window))
+
+def shows(user32, windows=(), refused=False, starts=True):
+    ask = NewProcess(user32, refused, starts)
+    return WindowsShow(user32, object(), windows=lambda: list(windows), ask=ask, names_of=lambda window: ()), ask
 
 
-class Kernel32:
-    def GetCurrentThreadId(self):  # noqa: N802
-        return 111
+@pytest.fixture(autouse=True)
+def short_wait(monkeypatch):
+    monkeypatch.setattr(foreground, "_SETTLE_SECONDS", 0.02)
 
 
-def test_on_windows_a_minimized_window_is_restored_and_made_the_foreground_window():
+def test_on_windows_a_minimized_window_is_restored_and_then_asked_for():
     user32 = User32(minimized=True)
-    assert WindowsShow(user32, Kernel32(), windows=lambda: WINDOWS)("Notepad")
-    assert user32.calls == [("ShowWindow", 0x20, foreground.SW_RESTORE), ("SetForegroundWindow", 0x20)]
+    show, ask = shows(user32, WINDOWS)
+    assert show("Notepad") and ask.asked == [(0x20, 0x99)]
+    assert user32.calls == [("ShowWindow", 0x20, foreground.SW_RESTORE)]
 
 
-def test_on_windows_a_refused_foreground_is_asked_again_with_the_input_joined_and_parted():
-    user32 = User32(refuses=1)
-    assert WindowsShow(user32, Kernel32(), windows=lambda: WINDOWS)("Calculator")
-    assert user32.calls == [("SetForegroundWindow", 0x30), ("AttachThreadInput", 111, 555, True),
-                            ("BringWindowToTop", 0x30), ("SetForegroundWindow", 0x30),
-                            ("AttachThreadInput", 111, 555, False)]
+def test_on_windows_a_new_process_asks_for_the_window_and_the_bridge_does_not_try_first():
+    # A try that Windows refuses can already tell other programs that the window is in front, before it is.
+    # The fake has no AttachThreadInput: Windows denies it when a Store app is in front, so it must not be needed.
+    for name, window in (("Calculator", 0x30), ("Notepad", 0x20)):
+        user32 = User32()
+        show, ask = shows(user32, WINDOWS)
+        assert show(name) and user32.front == window
+        assert ask.asked == [(window, 0x99)] and user32.calls == []
+
+
+def test_on_windows_a_window_that_is_in_front_is_not_asked_for():
+    user32 = User32()
+    user32.front = 0x42
+    show, ask = shows(user32)
+    assert show.bring(0x42) and ask.asked == [] and user32.calls == []
+
+
+def test_on_windows_a_window_the_person_went_to_meanwhile_stays_in_front():
+    user32 = User32(minimized=True)
+
+    def restored(window, how):
+        user32.front = 0x77  # the person clicks another window while this one is restored
+
+    user32.ShowWindow = restored
+    show, ask = shows(user32)
+    assert not show.bring(0x42) and ask.asked == [] and user32.calls == [] and user32.front == 0x77
+
+
+def test_on_windows_a_granted_window_may_come_a_moment_later(monkeypatch):
+    monkeypatch.setattr(foreground, "_SETTLE_SECONDS", 5)
+    user32, looks = User32(), []
+
+    def front():
+        looks.append(1)
+        return 0x42 if len(looks) > 4 else 0x99
+
+    user32.GetForegroundWindow = front
+    show, ask = shows(user32, refused=True)
+    assert show.bring(0x42) and ask.asked == [(0x42, 0x99)] and user32.calls == []
+
+
+def test_on_windows_a_new_process_that_was_started_is_not_followed_by_a_second_try():
+    user32 = User32()  # it was refused, or ended before it had asked: what it did is not known
+    show, ask = shows(user32, refused=True)
+    assert not show.bring(0x42) and ask.asked == [(0x42, 0x99)] and user32.calls == []
+
+
+def test_on_windows_the_bridge_asks_itself_where_no_new_process_can():
+    user32 = User32()
+    assert shows(user32, starts=False)[0].bring(0x42)
+    assert user32.front == 0x42 and user32.calls == [("SetForegroundWindow", 0x42)]
+    assert not shows(User32(refuses=1), starts=False)[0].bring(0x42)
+
+
+@pytest.mark.parametrize("front, wanted", ((0x77, True), (0x99, False)), ids=("another window came", "no longer wanted"))
+def test_on_windows_the_bridge_does_not_ask_itself_either_once_that_changed(front, wanted):
+    user32, tried = User32(), []
+
+    def not_started(target, before, still):
+        tried.append(target)
+        user32.front = front
+        return False
+
+    show = WindowsShow(user32, object(), windows=list, ask=not_started, names_of=lambda window: ())
+    assert not show.bring(0x42, lambda: wanted or not tried)
+    assert tried == [0x42] and user32.calls == [] and user32.front == front
 
 
 def test_on_windows_windows_that_cannot_be_listed_show_nothing():
     def lost():
         raise OSError("no list")
 
-    assert not WindowsShow(User32(), Kernel32(), windows=lost)("Notepad")
+    assert not WindowsShow(User32(), object(), windows=lost)("Notepad")
 
 
 def test_on_windows_one_window_is_brought_forward_by_its_handle():
     user32 = User32()
-    assert WindowsShow(user32, Kernel32(), windows=lambda: []).bring(0x42) and user32.front == 0x42
-    assert not WindowsShow(User32(refuses=2), Kernel32(), windows=lambda: []).bring(0x42)
-    assert not WindowsShow(object(), Kernel32(), windows=lambda: []).bring(0x42)
+    assert shows(user32)[0].bring(0x42) and user32.front == 0x42
+    assert not shows(User32(), refused=True)[0].bring(0x42)
+    assert not shows(object())[0].bring(0x42)
 
 
 def test_on_windows_an_app_with_no_window_or_one_windows_keeps_back_is_not_shown():
-    assert not WindowsShow(User32(), Kernel32(), windows=lambda: WINDOWS)("Paint")
-    assert not WindowsShow(User32(refuses=2), Kernel32(), windows=lambda: WINDOWS)("Notepad")
+    assert not shows(User32(), WINDOWS)[0]("Paint")
+    assert not shows(User32(), WINDOWS, refused=True)[0]("Notepad")
+
+
+# A program that brings the "window" forward (writes a file) when it has started: 0.6 s, longer than a real one takes.
+LATE = "import pathlib, sys, time; time.sleep(0.6); pathlib.Path(sys.argv[1]).write_text('in front'); print('accepted')"
+
+
+@pytest.fixture
+def late_program(monkeypatch, tmp_path):
+    """The driver's program, as a real process that is slow to start; what it writes once it has asked."""
+    shown = tmp_path / "shown"
+    monkeypatch.setattr(foreground, "_helper_command", lambda target, front: [sys.executable, "-c", LATE, str(shown)])
+    return shown
+
+
+def test_the_new_process_asks_for_the_window(late_program, monkeypatch, caplog):
+    monkeypatch.setattr(foreground, "_HELPER_SECONDS", 20)
+    with caplog.at_level("INFO"):
+        assert foreground.ask_a_new_process(0x42, 0x99, lambda: True)
+    assert late_program.exists() and "asked for the window: accepted" in caplog.text
+
+
+@pytest.mark.parametrize("seconds, wanted", ((0.1, True), (20, False)), ids=("too slow", "no longer wanted"))
+def test_the_new_process_is_ended_in_time_and_once_the_window_is_not_wanted(late_program, monkeypatch, seconds, wanted):
+    monkeypatch.setattr(foreground, "_HELPER_SECONDS", seconds)
+    started = time.monotonic()
+    assert foreground.ask_a_new_process(0x42, 0x99, lambda: wanted or time.monotonic() < started + 0.1)  # started
+    assert time.monotonic() - started < 0.6
+    time.sleep(0.8)
+    assert not late_program.exists()  # ended, not left to ask later
+
+
+def test_no_process_is_started_by_a_driver_without_the_program(monkeypatch):
+    monkeypatch.setattr(foreground, "_helper_command", lambda target, front: None)
+    monkeypatch.setattr(foreground.subprocess, "Popen", None)
+    assert foreground.ask_a_new_process(0x42, 0x99, lambda: True) is False
+
+
+def test_a_new_process_that_could_not_be_started_is_said(monkeypatch):
+    monkeypatch.setattr(foreground, "_helper_command", lambda target, front: [str(Path(__file__).with_name("no such program"))])
+    assert foreground.ask_a_new_process(0x42, 0x99, lambda: True) is False
+
+
+class LateGrant:
+    """The new process asks after 0.3 s, as a real one that is still starting, unless it is ended."""
+
+    def __init__(self, user32):
+        self.user32, self.asking, self.over = user32, threading.Event(), threading.Event()
+
+    def __call__(self, target, front, wanted):
+        until = time.monotonic() + 0.3
+        self.asking.set()
+        while wanted():
+            if time.monotonic() >= until:
+                self.user32.front = target
+                break
+            time.sleep(0.01)
+        self.over.set()
+        return True
+
+
+def the_person_moves(authorize):
+    authorize.user_moved()
+
+
+def the_task_is_paused(authorize):
+    authorize._arbiter.signal(pause_signal())
+
+
+def the_task_is_paused_and_resumed_at_once(authorize):
+    authorize._arbiter.signal(pause_signal())
+    authorize._arbiter.signal(resume_button())
+    assert authorize._arbiter.free  # only the count of holds tells
+
+
+def the_person_speaks(authorize):
+    held = authorize.holds
+    authorize._arbiter.signal(voice_soft_hold())
+    assert authorize.holds == held  # only the hold itself tells: speaking is not counted
+
+
+def the_task_is_stopped(authorize):
+    authorize._arbiter.signal(stop())
+
+
+def a_new_instruction_comes(authorize):
+    authorize._confirmations.withdraw()
+
+
+def nothing_is_said(authorize):
+    pass
+
+
+@pytest.mark.parametrize("cancelled, ends", (
+    (False, the_person_moves), (False, the_task_is_paused), (False, the_task_is_stopped),
+    (False, the_task_is_paused_and_resumed_at_once), (False, the_person_speaks),
+    (False, a_new_instruction_comes), (True, the_task_is_stopped), (True, nothing_is_said)))
+async def test_on_windows_no_window_comes_forward_once_the_task_was_interrupted(cancelled, ends):
+    """The window in front did not change, so only the interruption says that the task's window is not wanted."""
+    user32 = User32()
+    ask = LateGrant(user32)
+    show = WindowsShow(user32, object(), windows=lambda: WINDOWS, ask=ask, names_of=lambda window: ())
+    authorize = authorizer_for(show)
+    step = asyncio.create_task(authorize("Read", 'computer.app("Notepad").read()'))
+    assert await asyncio.to_thread(ask.asking.wait, 5)
+    ends(authorize)
+    if cancelled:
+        step.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await step
+    else:
+        assert await step is not None  # never sent
+    assert await asyncio.to_thread(ask.over.wait, 5)
+    await asyncio.sleep(0.4)
+    assert user32.front == 0x99
+
+
+def test_on_windows_a_window_not_wanted_any_more_is_not_asked_for():
+    user32 = User32(minimized=True)
+    show, ask = shows(user32, WINDOWS)
+    assert not show("Notepad", (), lambda: False) and user32.calls == [] and ask.asked == []
+    looks, (show, ask) = [], shows(User32(minimized=True))
+    assert not show.bring(0x42, lambda: looks.append(1) or len(looks) < 3)  # interrupted while it was restored
+    assert ask.asked == []
+
+
+def test_a_driver_without_patch_0075_gives_no_program(monkeypatch):
+    monkeypatch.setattr(driver_patches, "offers_bring_forward", lambda: False)
+    assert foreground._helper_command(1, 2) is None
 
 
 # --- the overlay's mode, sent with each task, and the modes that act on no app -----------------------------------
@@ -688,7 +974,7 @@ async def test_paused_after_you_moved_to_a_third_app_your_focus_is_left_alone():
     front, release, called = Moving(), threading.Event(), asyncio.Event()
     loop = asyncio.get_running_loop()
 
-    def show(name, titles=()):
+    def show(name, titles, wanted):
         loop.call_soon_threadsafe(called.set)
         release.wait(2)
         return True
@@ -733,3 +1019,218 @@ async def test_an_app_bound_by_name_is_shown_with_the_windows_the_app_list_gave(
     await listed(authorize)
     assert await authorize("Read", 'app = computer.app("textedit")\napp.read()') is None
     assert show.calls == [("textedit", ("Untitled", "Bob's letter"))]
+
+
+class Listing:
+    """The bridge's own look at the running apps; ``text`` None: it cannot be made."""
+
+    def __init__(self, text=APPS):
+        self.text, self.codes = text, []
+
+    async def __call__(self, code):
+        self.codes.append(code)
+        return Reply(self.text is not None, self.text or "")
+
+
+def looking(show, listing, **options):
+    authorize = authorizer_for(show, **options)
+    authorize.reads_with(listing)
+    return authorize
+
+
+@pytest.mark.parametrize(("number", "shown"), [
+    (0, ("Notes", ("Shopping",))), (1, ("TextEdit", ("Untitled", "Bob's letter"))),
+])
+async def test_a_number_that_came_from_a_list_of_windows_is_brought_forward_too(number, shown):
+    """12-27, Windows: the model took the number from ``list_windows``, the window stayed behind, and it said it was in front."""
+    show, listing = Shown(), Listing()
+    authorize = looking(show, listing)
+    assert await authorize("Find the window", 'print(computer.list_windows(app_name="notes"))') is None
+    authorize.step_ended("tool_result", result(f"app={number} window=9 'Shopping' (background app)"))
+    assert await authorize("Read", f"computer.app({number}).read()") is None
+    assert show.calls == [shown]
+    assert authorize.not_in_front() is None
+    assert await authorize("Read", f"computer.app({number}).read()") is None
+    assert len(listing.codes) == 1  # known now
+
+
+async def test_an_app_listed_before_it_had_a_window_is_brought_forward_once_it_has_one():
+    show, listing = Shown(), Listing("app=0 'Notes' (running) · 0 windows")
+    authorize = looking(show, listing)
+    await listed(authorize, listing.text)
+    assert await authorize("Read", "computer.app(0).read()") is None
+    assert show.calls == [] and authorize.not_in_front() is None  # there is no window to bring
+    listing.text = APPS
+    assert await authorize("Read", "computer.app(0).read()") is None
+    assert show.calls == [("Notes", ("Shopping",))]
+
+
+@pytest.mark.parametrize("text", [None, "app=7 'Other' (running) · 1 window 'x'"], ids=["no list", "not in it"])
+async def test_a_number_that_stands_for_no_known_app_is_said_not_to_be_in_front_and_the_step_runs(text):
+    show = Shown()
+    authorize = looking(show, Listing(text))
+    assert await authorize("Read", "computer.app(0).read()") is None
+    assert show.calls == []
+    note = authorize.not_in_front()
+    assert "computer.app(0)" in note and "not brought to the front" in note
+    assert authorize.not_in_front() is None  # said once
+
+
+@pytest.mark.parametrize("answer", [False, OSError("gone")])
+@pytest.mark.parametrize("bound", ["0", "'Notes'"])
+async def test_a_window_that_could_not_be_brought_forward_is_said_not_to_be_in_front(answer, bound):
+    show = Shown(answer)
+    authorize = authorizer_for(show)
+    await listed(authorize)
+    assert await authorize("Read", f"computer.app({bound}).read()") is None
+    note = authorize.not_in_front()
+    assert f"computer.app({bound})" in note and "Shopping" not in note
+    show.answer = True
+    assert await authorize("Read", f"computer.app({bound}).read()") is None
+    assert authorize.not_in_front() is None
+
+
+async def test_an_app_that_is_not_open_yet_is_not_said_to_be_behind():
+    authorize = authorizer_for(Shown(False))
+    await listed(authorize)
+    for bound in ("2", "'Calculator'", "'Maps'"):
+        assert await authorize("Open it", f"computer.app({bound}).read()") is None
+        assert authorize.not_in_front() is None
+
+
+async def test_in_private_mode_a_number_is_not_looked_up():
+    show, listing = Shown(), Listing()
+    authorize = looking(show, listing, scope=OneApp("Notes"))
+    await authorize("Read", "computer.app(1).read()")
+    assert show.calls == [] and listing.codes == [] and authorize.not_in_front() is None
+
+
+async def test_in_background_mode_a_number_is_not_looked_up():
+    listing = Listing()
+    authorize = looking(None, listing)
+    assert await authorize("Read", "computer.app(1).read()") is None
+    assert listing.codes == [] and authorize.not_in_front() is None
+
+
+@pytest.mark.parametrize("bound", ["0", "'Notes'"])
+@pytest.mark.parametrize("held", ["pause", "pause and resume", "stop", "new instruction"])
+async def test_held_while_the_app_is_looked_up_nothing_more_is_brought_forward_and_the_step_does_not_run(bound, held):
+    show, asked, answer = Shown(False), asyncio.Event(), asyncio.Event()
+
+    async def look(code):
+        asked.set()
+        await answer.wait()
+        return Reply(True, APPS)
+
+    authorize = looking(show, look)
+    step = asyncio.create_task(authorize("Read", f"computer.app({bound}).read()"))
+    await asyncio.wait_for(asked.wait(), 2)
+    before = list(show.calls)
+    if held == "new instruction":
+        authorize._confirmations.withdraw()
+    elif held == "stop":
+        authorize._arbiter.signal(Signal("button", Action.STOP, 1, "Stopped"))
+    else:
+        authorize.paused(by_your_input=False)
+        authorize._arbiter.signal(pause_signal())
+        if held == "pause and resume":
+            authorize._arbiter.signal(Signal("button", Action.RESUME, 1, "Resumed"))
+    answer.set()
+    try:
+        assert await asyncio.wait_for(step, 2) is not None
+    except asyncio.CancelledError:
+        assert held == "stop"
+    assert show.calls == before and authorize.not_in_front() is None
+
+
+@pytest.mark.parametrize("ends", (the_task_is_paused_and_resumed_at_once, the_person_speaks, a_new_instruction_comes))
+@pytest.mark.parametrize("bound", ["0", "'Notes'"])
+async def test_the_window_looked_up_is_not_brought_forward_either_once_the_task_was_interrupted(bound, ends):
+    """The second try, with the titles just listed, is told as the first one is."""
+    trying, told = threading.Event(), []
+
+    def show(name, titles, wanted):
+        if titles:
+            before = wanted()
+            trying.set()
+            until = time.monotonic() + 2
+            while wanted() and time.monotonic() < until:
+                time.sleep(0.01)
+            told.append((before, wanted()))
+        return False
+
+    authorize = looking(show, Listing())
+    step = asyncio.create_task(authorize("Read", f"computer.app({bound}).read()"))
+    assert await asyncio.to_thread(trying.wait, 5)
+    ends(authorize)
+    assert await step is not None  # never sent
+    assert told == [(True, False)] and authorize.not_in_front() is None
+
+
+class ShownByTitle(Shown):
+    """As on Windows for an app whose program has another name: found only by a window's title."""
+
+    def __call__(self, name, titles=(), wanted=lambda: True):
+        super().__call__(name, titles, wanted)
+        return self.answer and bool(titles)
+
+
+@pytest.mark.parametrize("bound", ["Notes", "notes"])
+async def test_an_app_bound_by_a_name_never_listed_is_looked_up_only_when_it_stayed_behind(bound):
+    show, listing = ShownByTitle(), Listing()
+    authorize = looking(show, listing)
+    for _ in range(2):
+        assert await authorize("Read", f"computer.app({bound!r}).read()") is None
+        assert authorize.not_in_front() is None
+    assert show.calls == [(bound, ()), ("Notes", ("Shopping",))] and len(listing.codes) == 1
+    show, listing = Shown(), Listing()
+    assert await looking(show, listing)("Read", f"computer.app({bound!r}).read()") is None
+    assert len(show.calls) == 1 and listing.codes == []
+
+
+async def test_an_app_bound_by_a_name_never_listed_that_stays_behind_is_said_not_to_be_in_front():
+    authorize = looking(Shown(False), Listing())
+    assert await authorize("Read", "computer.app('Notes').read()") is None
+    assert "computer.app('Notes') was not brought to the front" in authorize.not_in_front()
+
+
+@pytest.mark.parametrize("text", [None, "app=0 'Notes' (running) · 0 windows", "app=0 'Notes'", "app=7 'Other' (running) · 1 window 'x'"])
+async def test_an_app_bound_by_a_name_that_shows_no_window_is_not_said_to_be_behind(text):
+    authorize = looking(Shown(False), Listing(text))
+    assert await authorize("Open it", "computer.app('Notes').read()") is None
+    assert authorize.not_in_front() is None
+
+
+async def test_an_app_listed_without_a_window_is_not_said_to_be_behind_when_it_cannot_be_looked_up():
+    authorize = looking(Shown(), Listing(None))
+    await listed(authorize, "app=0 'Notes' (running) · 0 windows")
+    assert await authorize("Read", "computer.app(0).read()") is None
+    assert authorize.not_in_front() is None
+
+
+async def test_what_a_step_that_never_ran_left_is_not_said_with_the_next_steps_result():
+    authorize = looking(Shown(False), Listing())
+    code = "computer.app(0).read()"
+    assert await authorize("Read", code) is None
+    assert await authorize("List", "print(computer.list_apps())") is None
+    assert authorize.not_in_front("print(computer.list_apps())") is None and authorize.not_in_front() is None
+    assert await authorize("Read", code) is None
+    assert authorize.not_in_front(code) is not None
+
+
+async def test_a_plan_is_told_of_every_app_that_stayed_behind_in_its_steps():
+    show = Shown(False)
+    authorize = looking(show, Listing())
+    await listed(authorize)
+    for app in (0, 1):
+        assert await authorize("Read", f"computer.app({app}).read()") is None
+    said = authorize.not_in_front()
+    assert "computer.app(0) was not" in said and "computer.app(1) was not" in said
+    assert authorize.not_in_front() is None
+
+
+async def test_only_the_shared_app_is_brought_forward_or_looked_up_in_private_mode():
+    show, listing = Shown(False), Listing()
+    authorize = looking(show, listing, scope=OneApp("TextEdit"))
+    await authorize("Read", "computer.app('Notes').read()")
+    assert show.calls == [] and listing.codes == [] and authorize.not_in_front() is None

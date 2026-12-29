@@ -257,8 +257,12 @@ Updates
 Interface language
 English
 Privacy and safety
-Ask before sending, deleting or paying
-The agent asks before steps that look like these. This is best effort: it goes by how the agent names each step.
+When the agent asks
+aria-label: When the agent asks
+Normal mode
+Does what you asked without asking again, and runs commands in a terminal directly. It still asks before deleting for good, and before paying when you did not say how much and to whom. The agent has to recognize these steps, so it can miss one.
+Safe mode
+Also asks before steps that look like sending, deleting or paying, and before commands unless the agent says they are harmless. This is best effort: it goes by how the agent describes each step.
 Ask before every click or keystroke
 The sure way: the agent asks before each step that changes anything.
 Pause when I use the mouse or keyboard
@@ -1397,6 +1401,9 @@ Dictation listens again after each task, and runs what you say. It stops when yo
 + Check · No microphone was found.
 + Check · The microphone did not start: HTTP 401.
 + Check · The agent's runtime did not answer. Reinstall openSkydive, or run scripts/start.sh in a checkout.
++ Check · Use HTTPS or a local HTTP address, without credentials, a query or a fragment.
++ Check · Enter the chat model name for this server.
++ Check · Enter a chat key for this server.
 + Check · Set this voice up first.
 + Check · The speech models are already downloading.
 + Check · Couldn't start the download: HTTP 401
@@ -1864,7 +1871,7 @@ Voice is not available here.
 - Save key
 - While a task runs, send OpenAI up to 1 frame per second of the task’s window.
 - While no task runs, send OpenAI up to 1 frame per second of your whole screen.
-+ The text of your speech goes to your chat server. Your speech becomes text on this computer. It starts, changes and stops tasks, but does not answer questions, and steps are approved by clicking.
++ The text of your speech goes to your chat server. This computer transcribes your speech. You can start, change and stop tasks by voice. Replies appear in the panel. Click to approve steps.
 + Your chat server is set up
 + Needs local speech models, 135 MB from GitHub. They hear “stop” without the cloud.
 + Download
@@ -1897,7 +1904,7 @@ Voice is not available here.
 
 ## voice, picked but not set up
 (as before, but)
-- The text of your speech goes to your chat server. Your speech becomes text on this computer. It starts, changes and stops tasks, but does not answer questions, and steps are approved by clicking.
+- The text of your speech goes to your chat server. This computer transcribes your speech. You can start, change and stop tasks by voice. Replies appear in the panel. Click to approve steps.
 - Set your chat server up with the OPENSKYDIVE_LIVE variables in docs/live-voice.md, then start openSkydive again.
 - With each sentence you say while a task runs, one small picture of the task's window goes to your chat server.
 - With each sentence you say while no task runs, one picture of your whole screen goes to your chat server.
@@ -1989,7 +1996,7 @@ Voice is not available here.
 - The test opens a connection and closes it. It sends no sound.
 - With each sentence you say while a task runs, one small picture of the task's window goes to Qwen.
 - With each sentence you say while no task runs, one picture of your whole screen goes to Qwen.
-+ The text of your speech goes to your chat server. Your speech becomes text on this computer. It starts, changes and stops tasks, but does not answer questions, and steps are approved by clicking.
++ The text of your speech goes to your chat server. This computer transcribes your speech. You can start, change and stop tasks by voice. Replies appear in the panel. Click to approve steps.
 + Found your chat server's variables on this computer.
 + Use this server
 + With each sentence you say while a task runs, one small picture of the task's window goes to your chat server.
@@ -1997,7 +2004,7 @@ Voice is not available here.
 
 ## voice, demo model
 (as before, but)
-- The text of your speech goes to your chat server. Your speech becomes text on this computer. It starts, changes and stops tasks, but does not answer questions, and steps are approved by clicking.
+- The text of your speech goes to your chat server. This computer transcribes your speech. You can start, change and stop tasks by voice. Replies appear in the panel. Click to approve steps.
 - Found your chat server's variables on this computer.
 - Use this server
 - With each sentence you say while a task runs, one small picture of the task's window goes to your chat server.
@@ -2114,8 +2121,12 @@ Updates
 Interface language
 English
 Privacy and safety
-Ask before sending, deleting or paying
-The agent asks before steps that look like these. This is best effort: it goes by how the agent names each step.
+When the agent asks
+aria-label: When the agent asks
+Normal mode
+Does what you asked without asking again, and runs commands in a terminal directly. It still asks before deleting for good, and before paying when you did not say how much and to whom. The agent has to recognize these steps, so it can miss one.
+Safe mode
+Also asks before steps that look like sending, deleting or paying, and before commands unless the agent says they are harmless. This is best effort: it goes by how the agent describes each step.
 Ask before every click or keystroke
 The sure way: the agent asks before each step that changes anything.
 Pause when I use the mouse or keyboard
@@ -2492,11 +2503,15 @@ Star on GitHub
 - Asks GitHub once a day for the latest release. Nothing is installed until you click.
 - Star on GitHub
 + Privacy and safety
-+ Ask before sending, deleting or paying
-+ The agent asks before steps that look like these. This is best effort: it goes by how the agent names each step.
-+ another voice is saved. Pick this one again under Voice.
++ When the agent asks
++ aria-label: When the agent asks
++ Normal mode
++ Does what you asked without asking again, and runs commands in a terminal directly. It still asks before deleting for good, and before paying when you did not say how much and to whom. The agent has to recognize these steps, so it can miss one.
++ Safe mode
++ Also asks before steps that look like sending, deleting or paying, and before commands unless the agent says they are harmless. This is best effort: it goes by how the agent describes each step.
 + Ask before every click or keystroke
 + The sure way: the agent asks before each step that changes anything.
++ another voice is saved. Pick this one again under Voice.
 + Pause when I use the mouse or keyboard
 + Act mode only: if you touch the mouse or keyboard just before the agent clicks or types, it pauses. Resume carries on. In Background mode they pause it only during a step that takes over the mouse and keyboard.
 + Approve confirmations by voice

@@ -15,13 +15,15 @@ import tempfile
 import threading
 import time
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
+from functools import partial
+from importlib import import_module
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE), str(HERE.parents[1] / "bridge")]
-from openskydive_bridge.foreground import WindowsShow  # noqa: E402
+from openskydive_bridge.foreground import WindowsShow, shortcut_window  # noqa: E402
 from win_clipboard import NOT_KEPT, TEXT, Clipboard, held_key, of_windows, text  # noqa: E402
 
 PROGRAMS = {"chrome": r"C:\Program Files\Google\Chrome\Application\chrome.exe",
@@ -34,9 +36,9 @@ PREFERENCES = {"browser.aboutwelcome.enabled": False, "browser.shell.checkDefaul
 PAGE = """<!doctype html><meta charset="utf-8"><textarea autofocus aria-label="Field">start</textarea><script>
 const box = document.querySelector('textarea'), name = location.hash.slice(1);
 box.focus();
-setInterval(() => { document.title = `${name}: ${box.value.slice(-40)}|${box.selectionStart}-${box.selectionEnd}|`; }, 50);
+setInterval(() => { document.title = `${name}: ${box.value}|${box.selectionStart}-${box.selectionEnd}|`; }, 50);
 </script>"""
-OPENS_WITHIN_S = 40.0
+OPENS_WITHIN_S = 120.0  # Edge took 36 s on a hosted runner
 SETTLES_IN_S = 0.8
 MANY, FEW = 20, 3
 NOT_SENT = "Effect: none"
@@ -62,8 +64,9 @@ def places(browser: str) -> tuple[Place, ...]:
             Place("Notepad in front, B used last", ("B", "notepad"), False, browser != "firefox", FEW))
 
 
+PASTE = "zz"
 ACTS = {"ctrl+a": lambda app, window: app.press_key("ctrl+a", window=window), "a": lambda app, window: app.press_key("a", window=window),
-        "text": lambda app, window: app.type_text("xy", window=window), "paste": lambda app, window: app.paste("zz", window=window)}
+        "text": lambda app, window: app.type_text("xy", window=window), "paste": lambda app, window: app.paste(PASTE, window=window)}
 PLAIN = ("a", "text")  # a held key is no reason to refuse these
 
 
@@ -74,7 +77,8 @@ class Clock:
 
 
 class Desk:
-    def __init__(self, browser: str, computer, clipboard: Clipboard, show: Callable[[str, tuple[str, ...]], bool], held: Callable, clock: Clock) -> None:
+    def __init__(self, browser: str, computer, clipboard: Clipboard, show: Callable[[str, tuple[str, ...]], bool], held: Callable, clock: Clock, approve: Callable) -> None:
+        self.approve = approve
         self.browser, self.computer, self.clipboard, self.show, self.held, self.clock = browser, computer, clipboard, show, held, clock
 
     def rows(self) -> dict[str, object]:
@@ -129,23 +133,70 @@ def nothing_sent(answer: str) -> bool:
 
 def lost(clipboard: Clipboard, wanted: dict[str, bytes]) -> list[str]:
     """Windows may give back more bytes than were put there."""
+    if not wanted:
+        return ["the clipboard is not empty"] if clipboard.take((TEXT, NOT_KEPT)) else []
     there = clipboard.take(tuple(wanted))
     return [] if all(there.get(name, b"").startswith(data) for name, data in wanted.items()) else [f"the clipboard has {there}"]
 
 
-def try_act(desk: Desk, place: Place, name: str) -> list[str]:
-    """What is wrong after one act for A: it arrives there, or it is refused and changes nothing."""
-    arrives = place.arrives or place.held and name in PLAIN
-    desk.clipboard.put(THEIRS)
+def after_paste(field: str) -> str:
+    value, _, selection = field.rpartition("|")
+    start, end = map(int, selection.split("-"))
+    caret = start + len(PASTE)
+    return f"{value[:start]}{PASTE}{value[end:]}|{caret}-{caret}"
+
+
+@contextmanager
+def approve_selection() -> Iterator[None]:
+    window = shortcut_window()
+    if not window:
+        raise RuntimeError("The test could not identify the foreground window")
+    keys = import_module("computer_use.session.real_keys")
+    keys.run_started({"chord": "ctrl+a", "window": window[1]})
+    try:
+        yield
+    finally:
+        keys.run_ended()
+
+
+def try_unapproved(desk: Desk, place: Place) -> list[str]:
     with desk.at(place):
         before = desk.fields()
-        answer = desk.ask(ACTS[name])
+        answer = desk.ask(ACTS["ctrl+a"])
     desk.clock.sleep(SETTLES_IN_S)
-    now, found = desk.fields(), lost(desk.clipboard, THEIRS)
+    return [] if nothing_sent(answer) and desk.fields() == before else [f"unapproved Ctrl+A: {answer[:300]}"]
+
+
+def expects_input(place: Place, name: str) -> bool:
+    if name == "ctrl+a":
+        return place.front == ("A",) and not place.held
+    return place.arrives or place.held and name in PLAIN
+
+
+def delivery_errors(name: str, before: str, after: str) -> list[str]:
+    if name == "ctrl+a":
+        value = before.rpartition("|")[0]
+        if after != f"{value}|0-{len(value)}":
+            return [f"expected a full selection, got {after!r}"]
+    if name == "paste" and after != after_paste(before):
+        return [f"the text is not there: {after!r}"]
+    return []
+
+
+def try_act(desk: Desk, place: Place, name: str, initial: dict[str, bytes]) -> list[str]:
+    """What is wrong after one act for A: it arrives there, or it is refused and changes nothing."""
+    arrives = expects_input(place, name)
+    desk.clipboard.put(initial)
+    with desk.at(place):
+        before = desk.fields()
+        with desk.approve() if name == "ctrl+a" else nullcontext():
+            answer = desk.ask(ACTS[name])
+    desk.clock.sleep(SETTLES_IN_S)
+    now, found = desk.fields(), lost(desk.clipboard, initial)
     if changed(before, now) != (["A"] if arrives else []):
         found.append(f"before {before}, after {now}")
-    if name == "paste" and arrives and not now["A"].partition("|")[0].endswith("zz"):
-        found.append(f"the text is not there: {now['A']!r}")
+    if arrives:
+        found.extend(delivery_errors(name, before["A"], now["A"]))
     if nothing_sent(answer) == arrives:
         found.append(f"the driver says {answer[:300]!r}")
     return found
@@ -188,7 +239,7 @@ def try_copy_meanwhile(desk: Desk, place: Place) -> list[str]:
 def try_mark(desk: Desk, place: Place) -> list[str]:
     seen = {}
     during_a_paste(desk, place, lambda: seen.update(desk.clipboard.take((TEXT, NOT_KEPT))))
-    if not seen.get(TEXT, b"").startswith(text("zz")):
+    if not seen.get(TEXT, b"").startswith(text(PASTE)):
         return ["the driver's text was not seen on the clipboard"]
     return [] if NOT_KEPT in seen else ["the driver's text was on the clipboard without the mark"]
 
@@ -197,10 +248,13 @@ def trials(browser: str) -> Iterator[tuple[str, int, Callable[[Desk], list[str]]
     """(what it is, how often, the trial)"""
     for place in places(browser):
         for name in ACTS:
-            yield f"{name} for A, {place.name}", place.pastes if name == "paste" else 1, lambda desk, place=place, name=name: try_act(desk, place, name)
+            trial = partial(try_act, place=place, name=name, initial=THEIRS)
+            yield f"{name} for A, {place.name}", place.pastes if name == "paste" else 1, trial
         if not place.arrives:
             yield f"replacing A's text, {place.name}", 1, lambda desk, place=place: try_replace(desk, place)
     front = places(browser)[0]
+    yield "Ctrl+A without permission", 1, partial(try_unapproved, place=front)
+    yield "paste with an empty clipboard", FEW, partial(try_act, place=front, name="paste", initial={})
     yield "a copy of the person's during a paste", MANY, lambda desk: try_copy_meanwhile(desk, front)
     yield "the mark that keeps the driver's text out of the history", FEW, lambda desk: try_mark(desk, front)
 
@@ -229,19 +283,23 @@ def commands(browser: str, folder: Path) -> tuple[list[str], list[str]]:
 
 
 def run(browser: str) -> int:
-    from computer_use import Computer
-
     first, second = commands(browser, Path(tempfile.mkdtemp(prefix=f"openskydive-{browser}-")))
-    opened = [subprocess.Popen(["notepad.exe"]), subprocess.Popen(first)]
+    opened = []
+    computer = import_module("computer_use").Computer()
     try:
-        desk = Desk(browser, Computer(), of_windows(), WindowsShow(), held_key, Clock(time.monotonic, time.sleep))
+        opened.append(subprocess.Popen(["notepad.exe"]))
+        opened.append(subprocess.Popen(first))
+        desk = Desk(browser, computer, of_windows(), WindowsShow(), held_key, Clock(time.monotonic, time.sleep), approve_selection)
         desk.until(lambda: "A" in desk.rows(), f"{browser} did not open")
         opened.append(subprocess.Popen(second))
         desk.until(lambda: len(desk.rows()) == 2, f"{browser} did not open its second window")
         return try_all(desk)
     finally:
-        for each in opened:
-            each.kill()
+        try:
+            computer.close()
+        finally:
+            for each in opened:
+                each.kill()
 
 
 def main() -> int:

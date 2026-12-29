@@ -8,23 +8,25 @@ import re
 import sys
 from collections import Counter
 from collections.abc import Iterator
-from functools import reduce
+from functools import cached_property, reduce
 from typing import NamedTuple
 
 from .element_labels import MAX_TEXT, result_text, without_element_reads
 from .gate import input_taken, is_input
 from .messages import Message
-from .plan_steps import caption_fields
+from .plan_steps import caption_fields, ungrouped
 from .quoted_text import closed_quotes
+from .read_ahead import LONG, ahead
 from .voice_numbers import han_digits, joined_signs
 
 _BOX = re.compile(r'\b(\d{1,8}) \[([ xX✓])\] checkbox ([^,|\n]{1,100})')
 _POPUP = re.compile(r'\bpop up button ([^,|\n]{1,100}), Value: ([^,|\n]{1,100})')
+_FIELD_START = re.compile(r"\btext field ")
 _FIELD = re.compile(r'\btext field (?:\([^\n)]{1,100}\) )?([^,|\n]{1,80})'
                     r'(?:, Visual label: \d+)?(?:, Placeholder: [^,|\n]{1,100})?, Value: ([^|\n]{0,500}?)'
                     r'(?=, (?:Selected text|Actions):|$)', re.M)
-_CLOSED = re.compile(r'^Window \d+ has closed, so the whole app is read\.$', re.M)
-_CANCELS = re.compile(r'^(?:button|按钮)(?: \([^)\n]*\))? (?:取消|cancel|不(?:保存|存储|儲存|存檔)|(?:don[\x27’]t|do not) save|discard(?: changes)?)(?=,|$)|\.press_key\("esc(?:ape)?"', re.I | re.M)
+_CLOSED = re.compile(r'^Window \d+ is not a window of this app now, so the whole app is read\.$', re.M)
+_CANCELS = re.compile(r'^(?:button|按钮)(?: \([^)\n]*\))? (?:取消|cancel|不(?:保存|存储|儲存|存檔)|(?:don[\x27’]t|do not) save|discard(?: changes)?|放弃更改)(?=…|,|$)|\.press_key\("esc(?:ape)?"', re.I | re.M)
 _EDIT = re.compile(r'替换|改为|改成|换成|填成|填为|修改|编辑|填写|填入|输入|写入|勾选|选中|取消选择|(?:方式|选项|下拉框)(?:切换到|设为)'
                    r'|\b(?:edit|replace|fill|type|check|uncheck)\b', re.I)
 _ACTIONS = {
@@ -59,9 +61,7 @@ _DIGIT = re.compile(r'\b(\d{1,8}) (?:button|按钮) ([0-9])(?=\s|,|$)')
 _OPERATOR = re.compile(r'\b(\d{1,8}) (?:button|按钮) (?:加|减|乘|[+×−-])(?=\s|,|$)')
 _EQUALS = re.compile(r'\b(\d{1,8}) (?:button|按钮) (?:等于|=|Equals)(?=\s|,|$)')
 _DIGIT_TITLE = re.compile(r'(?:点击|按下|click|press)\s*(?:数字键?|digit|button)?\s*[“"]?([0-9])[”"]?\s*(?:按钮)?[.。]?', re.I)
-_DISPLAY = re.compile(r'^[+~]?[ \t]*\d+ text ([-+×*0-9,.\u00a0\u202f]+)[ \t]*$', re.M)
-# Only remove separators from complete thousands groups. A comma can be a decimal mark.
-_GROUP = re.compile(r'(?<![\d.,\u00a0\u202f])\d{1,3}([,\u00a0\u202f])\d{3}(?:\1\d{3})*(?![\d.,\u00a0\u202f])')
+_DISPLAY = re.compile(r'^[+~]?[ \t]*\d+ text ([-+×*0-9,.\u00a0\u202f\u2009]+)[ \t]*$', re.M)
 _CALC_TEXT = re.compile(r'^[+~]?[ \t]*\d+ text ([^\n]*\d[^\n]*)$', re.M)
 _NUMBER = re.compile(r"\d+(?:\.\d+)?")
 _HAN = "[零〇一二两三四五六七八九十百千万]+"
@@ -102,10 +102,6 @@ def _arithmetic(words: str) -> str:
     return joined_signs(re.sub(r"(?<=\d)点(?=\d)", ".", expression))
 
 
-def _ungrouped(text: str) -> str:
-    return _GROUP.sub(lambda m: m[0].replace(m[1], ""), text)
-
-
 def _longer(request: str, calc: tuple[str, str, str] | None) -> _Longer | None:
     if calc is None:
         return None
@@ -115,7 +111,7 @@ def _longer(request: str, calc: tuple[str, str, str] | None) -> _Longer | None:
             if found.groups() == calc:
                 before, after = expression[:found.start()].strip(" (（"), expression[found.end():]
                 times_next = calc[1] in "+-加减" and re.match(r"\s*[×*xX÷/乘除]", after) is not None
-                others = Counter(_NUMBER.findall(_ungrouped(expression))) - Counter(calc)
+                others = Counter(_NUMBER.findall(ungrouped(expression))) - Counter(calc)
                 return _Longer(expression, frozenset(others), bool(before) or times_next)
     return None
 
@@ -205,32 +201,116 @@ def app_blocker(request: str, result) -> str:
     text = result_text(result)
     if len(text) > MAX_TEXT or "Tree: full" not in text:
         return ""
-    tree = without_element_reads(text)
-    headers = re.findall(r'(?m)^(?:Window \d+[:,] )?App: "([^"\n]+)"', tree)
-    if len(headers) != 1 or tree.count("Tree:") != 1:
-        return ""
-    app = headers[0].lower()
+    signs = _signs(text)
+    app = signs.app
     if chat and app in ("wechat", "微信", "weixin"):
         # A successful send can clear the composer. Only a draft should still be there.
         draft = re.search(r"草稿|不要发送|先别发|仅输入|draft|do not send", request, re.I)
         if draft and re.search(r"输入|写入|填写|撰写|type|write|compose", request, re.I):
-            boxes = re.findall(r"(?im)^\s*\d+ (?:textbox|edit|编辑|文本输入区) (?:\([^\n)]*\) )?"
-                               r"(?:Message|消息|输入消息), Value:([^\n]*)", tree)
-            if len(boxes) == 1 and boxes[0].strip() in ("", '""'):
+            if len(signs.composers) == 1 and signs.composers[0].strip() in ("", '""'):
                 return Message("failed.wechatEmpty")
-        elif re.search(r"发送|发.{0,80}消息|\bsend\b", request, re.I) and re.search(
-                r"(?im)^\s*\d+ (?:alert|警告) (?:发送失败|Message not sent|Send failed)\b", tree):
+        elif re.search(r"发送|发.{0,80}消息|\bsend\b", request, re.I) and signs.not_sent:
             return Message("failed.wechatNotSent")
-    if project and app.startswith("intellij idea"):
-        if re.search(r"(?i)No (?:SDK|JDK) selected|未选择 ?(?:SDK|JDK)", tree) and re.search(
-                r"(?im)^\s*\d+ (?:button|按钮) (?:\((?:reported )?disabled\) (?:Create|创建)|(?:Create|创建), (?:disabled|不可用))", tree):
-            return Message("failed.noSdk")
+    if project and app.startswith("intellij idea") and signs.no_sdk:
+        return Message("failed.noSdk")
     return ""
 
 
+def _right(click: ast.Call) -> bool:
+    option = click.args[0] if len(click.args) == 1 else None
+    return (isinstance(option, ast.Call) and isinstance(option.func, ast.Name) and option.func.id == "ClickOption"
+            and [ast.unparse(word) for word in option.keywords] == ["button='right'"])
+
+
+class _Signs(NamedTuple):
+    """What the tree of a single app shows of what app_blocker looks for; ``app`` is "" for any other text."""
+
+    app: str = ""
+    composers: tuple[str, ...] = ()  # what the message fields hold
+    not_sent: bool = False
+    no_sdk: bool = False
+
+
+@ahead
+def _signs(text: str) -> _Signs:
+    tree = without_element_reads(text)
+    headers = re.findall(r'(?m)^(?:Window \d+[:,] )?App: "([^"\n]+)"', tree)
+    if len(headers) != 1 or tree.count("Tree:") != 1:
+        return _Signs()
+    # A line's own spaces only: one that also takes line ends goes through all the empty lines after it, from each of them.
+    return _Signs(
+        headers[0].lower(),
+        tuple(re.findall(r"(?im)^[^\S\n]*\d+ (?:textbox|edit|编辑|文本输入区) (?:\([^\n)]*\) )?"
+                         r"(?:Message|消息|输入消息), Value:([^\n]*)", tree)),
+        re.search(r"(?im)^[^\S\n]*\d+ (?:alert|警告) (?:发送失败|Message not sent|Send failed)\b", tree) is not None,
+        re.search(r"(?i)No (?:SDK|JDK) selected|未选择 ?(?:SDK|JDK)", tree) is not None and re.search(
+            r"(?im)^[^\S\n]*\d+ (?:button|按钮) (?:\((?:reported )?disabled\) (?:Create|创建)|(?:Create|创建), (?:disabled|不可用))",
+            tree) is not None)
+
+
+class _Part:
+    """One window's or app's part of a result, and what it shows of the controls a check may go by."""
+
+    def __init__(self, text: str):
+        self.text = text
+        header = re.search(r'App: "([^"\n]+)"', text.split("Tree:", 1)[0])
+        self.app = header[1] if header else None
+
+    @cached_property
+    def buttons(self) -> list[tuple[str, dict[bool, set[str]]]]:
+        """The numbered buttons that do one of the _ACTIONS, and which: where the task is to save, and where it is not."""
+        found = ((number, {saving: _actions(name, saving) for saving in (False, True)})
+                 for number, name in _BUTTON.findall(self.text) if number)
+        return [(number, effects) for number, effects in found if any(effects.values())]
+
+    @cached_property
+    def fields(self) -> list[tuple[str, str]]:
+        # From one start to the next, not by findall: it lets no other thread run until it is through a long line.
+        found, end = [], 0
+        for start in _FIELD_START.finditer(self.text):
+            if start.start() >= end and (field := _FIELD.match(self.text, start.start())):
+                found.append((field[1], field[2]))
+                end = field.end()
+        return found
+
+    @cached_property
+    def popups(self) -> list[tuple[str, str]]:
+        return _POPUP.findall(self.text)
+
+    @cached_property
+    def boxes(self) -> list[tuple[str, str, str]]:
+        return _BOX.findall(self.text)
+
+
+class _Parts(NamedTuple):
+    parts: list[_Part]
+    closed: str | None  # what follows the driver's word that the window has closed
+
+
+@ahead
+def _parts(text: str) -> _Parts:
+    # A read of one element (the model's ``app.element(N).read()``, or the bridge's look) shows no window: read as
+    # one, it emptied what is known of the app (a Calculator's keys, so a wrong digit was no longer refused). Only
+    # the parts that show whole windows are read; a result may hold both.
+    text = without_element_reads(text)
+    if len(text) > MAX_TEXT or "Tree:" not in text:
+        return _Parts([], None)
+    # Keep the first member window with its tree. Later windows still start separate parts.
+    text = re.sub(r'(?m)^(Tree: (?:full|diff)\n)Window \d+:.*; window=\d+\n', r'\1', text)
+    closed = _CLOSED.search(text)
+    parts = [_Part(part) for part in re.split(r'(?m)(?=^(?:Window \d+[:,]|App: ))', text) if "Tree:" in part]
+    if len(text) > LONG:
+        for part in parts:  # worked out here, on whichever thread this is
+            _ = part.buttons, part.fields, part.popups, part.boxes
+    return _Parts(parts, text[closed.end():] if closed else None)
+
+
 class TaskOutcome:
-    def __init__(self, request: str, shared_app: str | None = None):
+    def __init__(self, request: str, shared_app: str | None = None, *, results: bool = True):
+        """``results``: also check fields, boxes and sums, which reads macOS trees. Without it only the actions that the
+        words name, forbid or leave out are judged: save, submit, send, overwrite."""
         self.shared_app = shared_app
+        self.results = results
         self.request = request
         # Text being entered (for example “保存”) is not an instruction to press a button.
         instruction = _without_entered_text(request)
@@ -246,7 +326,7 @@ class TaskOutcome:
                                   for name in ("save", "overwrite"))
         if self.save_requested and "overwrite" not in denied:
             self.restricted.discard("overwrite")
-        self.edits, self.checks, required = _form_goals(request)
+        self.edits, self.checks, required = _form_goals(request) if results else ({}, {}, set())
         self.targets: dict[str, bool] = dict.fromkeys(required, False)
         self._owners: dict[str, str] = {}
         self._settled: set[str] = set()
@@ -260,14 +340,14 @@ class TaskOutcome:
         self.active = bool(self.restricted or self.save_requested or self.edits or self.checks
                            or "计算器" in request)
         calculations = []
-        if "计算器" in request:
+        if results and "计算器" in request:
             calculations = _CALC.findall(_arithmetic(request))
         self.calc = calculations[0] if len(calculations) == 1 else None
         self.longer = _longer(request, self.calc)
         # A keypad in an explicitly shared app can have a single "expression=result"
         # display. Do not infer the destination from the model or the window title.
         self.sum_display = ""
-        if (shared_app and shared_app not in ("计算器", "Calculator") and shared_app in request
+        if (results and shared_app and shared_app not in ("计算器", "Calculator") and shared_app in request
                 and "按等号" in request):
             sums = re.findall(r"计算\s*([0-9]{1,10}(?:\s*\+\s*[0-9]{1,10}){1,11})(?=\s*[,，。;；]|$)", request)
             if len(sums) == 1:
@@ -285,7 +365,7 @@ class TaskOutcome:
 
     def after(self, change: str) -> "TaskOutcome":
         """The check of the same task once the person has changed it. The change is read as a request is."""
-        said = TaskOutcome(change, self.shared_app)
+        said = TaskOutcome(change, self.shared_app, results=self.results)
         changed = self._with_values_of(said) if self._keeps_values(change) else said
         # Named without a ban, an action that was once forbidden is a question, and any other one runs.
         changed.once_forbidden = self.once_forbidden | said.forbidden
@@ -338,31 +418,22 @@ class TaskOutcome:
             self.targets = dict.fromkeys(self.targets, False)
         if len(text) > MAX_TEXT:
             return
-        # A read of one element (the model's ``app.element(N).read()``, or the bridge's look) shows no window: read as
-        # one, it emptied what is known of the app (a Calculator's keys, so a wrong digit was no longer refused). Only
-        # the parts that show whole windows are read; a result may hold both.
-        text = without_element_reads(text)
-        if "Tree:" not in text:
+        shown, closed = _parts(text)
+        if not shown:
             return
-        # Keep the first member window with its tree. Later windows still start separate parts.
-        text = re.sub(r'(?m)^(Tree: (?:full|diff)\n)Window \d+:.*; window=\d+\n', r'\1', text)
-        closed = _CLOSED.search(text)
-        if closed and self._cancelled:
-            apps = "", *re.findall(r'App: "([^"\n]+)"', text[closed.end():])[:1]
+        if closed is not None and self._cancelled:
+            apps = "", *re.findall(r'App: "([^"\n]+)"', closed)[:1]
             self.targets.update((target, False) for target, owner in self._owners.items() if owner in apps and target not in self._settled)
-        elif closed:
+        elif closed is not None:
             self._settled = {target for target, met in self.targets.items() if met}
         refreshed = set()
-        for part in re.split(r'(?m)(?=^(?:Window \d+[:,]|App: ))', text):
-            if "Tree:" not in part:
-                continue
-            header = re.search(r'App: "([^"\n]+)"', part.split("Tree:", 1)[0])
-            app = header[1] if header else self.shared_app or ""
+        for read in shown:
+            part, app = read.text, read.app or self.shared_app or ""
             if "Tree: full" in part:
                 if app not in refreshed:
                     refreshed.add(app)
                     for target, owner in self._owners.items():
-                        if owner == app and not added and not closed:
+                        if owner == app and not added and closed is None:
                             self.targets[target] = False
                 self.digits.clear()
                 self.equals.clear()
@@ -371,12 +442,12 @@ class TaskOutcome:
                 self.captions = caption_fields(part) if self.edits and app == self.shared_app else {}
                 self.actions.clear()
             if self.restricted or self.save_requested:
-                for number, name in _BUTTON.findall(part):
-                    if number and (effects := _actions(name, self.save_requested)):
-                        self.actions[number] = effects
+                for number, effects in read.buttons:
+                    if effects[self.save_requested]:
+                        self.actions[number] = effects[self.save_requested]
             if self.edits:
-                values = {name.strip(): value for name, value in _FIELD.findall(part)}
-                values.update((name.strip(), value.strip()) for name, value in _POPUP.findall(part))
+                values = {name.strip(): value for name, value in read.fields}
+                values.update((name.strip(), value.strip()) for name, value in read.popups)
                 # Generic changes (e.g. volume or font size) alone don't establish a form.
                 if self.edits.keys() & values.keys():
                     for name in self.edits:
@@ -401,7 +472,7 @@ class TaskOutcome:
                 self.operators.update(_OPERATOR.findall(part))
                 self._owners["calculation"] = app
                 self._calculator(part)
-            for number, mark, name in _BOX.findall(part):
+            for number, mark, name in read.boxes:
                 label = name.strip()
                 want = self.checks.get(label)
                 if want is not None:
@@ -412,7 +483,7 @@ class TaskOutcome:
 
     def _calculator(self, part: str) -> None:
         part = part.replace("\u200e", "")
-        values = [_ungrouped(value) for value in _DISPLAY.findall(part)]
+        values = [ungrouped(value) for value in _DISPLAY.findall(part)]
         self.pending = values[0] if len(values) == 1 else ""
         if not values:
             if "Tree: full" in part:
@@ -436,7 +507,7 @@ class TaskOutcome:
         """Whether Calculator shows another finished calculation that can be the longer one."""
         if self.longer is None:
             return False
-        shown = [_ungrouped(line).strip().replace("−", "-") for line in _CALC_TEXT.findall(part)][:-1]
+        shown = [ungrouped(line).strip().replace("−", "-") for line in _CALC_TEXT.findall(part)][:-1]
         return self.expression not in shown and any(
             self._continues(line, answer) for line in shown if not re.fullmatch(r"-?[\d.,]+", line))
 
@@ -559,14 +630,14 @@ class TaskOutcome:
         asked = Message("ask.named", action=actions, step=title)
         return asked.worded(f"{'和'.join(_NAMES[a] for a in self.asking)} （{title}）") if self.chinese else asked
 
-    def refusal(self, code: str, labels: str, title: str = "") -> str | None:
+    def refusal(self, code: str, labels: str, title: str = "", newest: str | None = None) -> str | None:
         self.asking = []
         if len(code) <= 16000 and is_input(code):
-            self._cancelled = _CANCELS.search(f"{labels}\n{code}") is not None
+            self._cancelled = _CANCELS.search(f"{labels if newest is None else newest}\n{code}") is not None
         if len(code) > 16000 or not (self.restricted or self.save_requested or self.boxes
                                      or self.digits or self.equals or self.operators or self.captions):
             return None
-        if not re.search(r'\.(?:click|perform_action|press_key|type_text)\b|\bgetattr\b', code):
+        if not re.search(r'\.(?:click|perform_action|press_key|type_text|paste)\b|\bgetattr\b', code):
             return None
         try:
             tree = ast.parse(code)
@@ -577,7 +648,7 @@ class TaskOutcome:
         if self.captions:
             for call in ast.walk(tree):
                 if not (isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute)
-                        and call.func.attr == "type_text"):
+                        and call.func.attr in ("type_text", "paste")):
                     continue
                 node = call.func.value
                 if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
@@ -611,7 +682,7 @@ class TaskOutcome:
                 continue
             selector = target.args[0].value
             label = self.boxes.get(str(selector)) if isinstance(selector, int) else selector
-            if label not in self.boxes.values():
+            if label not in self.boxes.values() or call.func.attr == "click" and _right(call):
                 continue
             press = (call.func.attr == "perform_action" and call.args
                      and isinstance(call.args[0], ast.Constant) and call.args[0].value == "AXPress")

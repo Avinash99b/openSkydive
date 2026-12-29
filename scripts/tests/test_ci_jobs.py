@@ -13,7 +13,7 @@ from pathlib import Path
 SCRIPT = Path(__file__).resolve().parents[1] / "ci_jobs.py"
 EVERY_JOB = {"actionlint", "overlay", "overlay-macos", "overlay-windows", "core", "core-windows", "bridge",
              "bridge-jiuwen", "bridge-macos", "bridge-linux-stream", "bridge-windows", "linux-remote-start", "qa-demo",
-             "ui-linux-smoke", "driver-patches", "demo-replay"}
+             "ui-linux-smoke", "driver-patches", "driver-patches-macos", "demo-replay"}
 OVERLAY = {"overlay", "overlay-macos", "overlay-windows"}
 APP = {"linux-remote-start", "ui-linux-smoke"}
 BRIDGE = {"bridge", "bridge-jiuwen", "bridge-macos", "bridge-linux-stream", "bridge-windows"}
@@ -65,6 +65,8 @@ class CiJobsTest(unittest.TestCase):
         cases = {
             "docs/using.md": set(),
             "qa/update/macos.sh": set(),
+            "qa/linux-remote-start/typed_commands.py": {"linux-remote-start", "bridge"},
+            "qa/isolated_x11.py": {"linux-remote-start", "bridge", "demo-replay", "ui-linux-smoke"},
             "qa/update/in_app.py": CORE,
             "bridge/tests/fixtures/driver/README.md": set(),
             "assets/demo/clip.gif": set(),
@@ -78,6 +80,7 @@ class CiJobsTest(unittest.TestCase):
             "src-tauri/src/ring.rs": CORE | APP,
             "src-tauri/src/app.rs": CORE | APP | {"bridge"},
             "bridge/openskydive_bridge/gate.py": bridge_code,
+            "bridge/pyproject.toml": bridge_code,
             "bridge/openskydive_bridge/providers.json": bridge_code | OVERLAY | CORE,
             "bridge/openskydive_bridge/languages.py": bridge_code | CORE,
             "bridge/openskydive_bridge/messages.json": bridge_code | OVERLAY | CORE,
@@ -91,6 +94,7 @@ class CiJobsTest(unittest.TestCase):
             "bridge/openskydive_bridge/agent_choice.py": bridge_code | {"qa-demo"},
             "protocol/fixtures.jsonl": OVERLAY | CORE | BRIDGE,
             "qa/demo/run_demo.py": {"bridge", "qa-demo", "demo-replay"},
+            "qa/demo/demo_platform.py": {"bridge", "qa-demo", "demo-replay"},
             "qa/release/release_compare.py": {"bridge"},
             "qa/replay/duplex_native.rs": CORE | {"bridge"},
             "qa/replay/duplex_controller.mjs": OVERLAY | {"bridge"},
@@ -100,7 +104,9 @@ class CiJobsTest(unittest.TestCase):
             "scripts/run-times.py": CORE,
             "scripts/ci_driver_tests.py": CORE | {"bridge", "bridge-jiuwen"},
             "scripts/sign-mac.sh": CORE | {"bridge-macos"},
-            "scripts/computer-use.ref": CORE | {"bridge-windows", "bridge-jiuwen", "driver-patches", "linux-remote-start", "demo-replay"},
+            "scripts/ci_patch_tests.py": CORE | {"driver-patches", "driver-patches-macos"},
+            "scripts/computer-use.ref": CORE | {"bridge-windows", "bridge-jiuwen", "driver-patches", "driver-patches-macos",
+                                               "linux-remote-start", "demo-replay"},
         }
         for path, jobs in cases.items():
             with self.subTest(path):

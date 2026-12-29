@@ -6,6 +6,7 @@ import { readable, wordsOf, type Said } from "../src/core/said";
 import { defaultBindings, NO_KEY_LABELS } from "../src/core/shortcuts";
 import type { BrainId, BrainStatus, HistoryItem, LocalModelStatus, Settings } from "../src/settings/api";
 import { createSettingsView, type SettingsView } from "../src/settings/settingsView";
+import { alarmRetry, createAlarmView, type Ringing } from "../src/ui/alarmView";
 import { createMascotView } from "../src/ui/mascotView";
 import { createView, type Seeing } from "../src/ui/view";
 import type { VoiceInfo } from "../src/ui/voice";
@@ -372,13 +373,14 @@ const BAR: [string, Screen][] = [
   ...told("voiceLink").map(([code, reason]): [string, Screen] => [code, bar({ inputs: [open, ...cloud, { ...link("qwen", false, "R1"), say: { reason } } as OverlayInput] })]),
   ...told("voiceSaid").map(([code, say]): [string, Screen] => [code, bar({ inputs: [...working, ...cloud, alert(say)], more: { view: "pill" } })]),
   ["voice did not do it, in the bridge's words", bar({ inputs: [open, ...cloud, { type: "voice_intent", intent: "start_task", text: "", heard: "sort it", done: false, note: "N1", say: { note: { code: "voiceSaid.queued", values: {} } } }] })],
-  ...(["panel", "pill"] as const).flatMap((view) => [...told("ask"), ...told("where")].map(([code, question]): [string, Screen] =>
+  ...(["panel", "pill"] as const).flatMap((view) => [...told("ask"), ...told("shortcut"), ...told("where")].map(([code, question]): [string, Screen] =>
     [`${code}, ${view}`, bar({ inputs: [...working, ask({ say: { question } })], more: { view } })])),
   ...told("allow").map(([code, allow]): [string, Screen] => [code, bar({ inputs: [...working, ask({ say: { allow } })], more: { view: "pill" } })]),
   ["question about an area", bar({ inputs: [...working, ask({ preview: PNG, screen_text: ["row"], target: "the row", say: { question: AREA, allow: { code: "allow.takeOver", values: {} } } }), { type: "ui/pictureShown", id: "c1" }] })],
   ["question about a command", bar({ inputs: [...working, ask({ whole: true, say: { question: COMMAND, allow: { code: "allow.takeOver", values: {} } } })] })],
   ...told("step").map(([code, title]): [string, Screen] => [code, bar({ inputs: [...sent, { ...step(1), say: { title } } as OverlayInput], more: { view: "pill" } })]),
-  ...told("done").map(([code, summary]): [string, Screen] => [code, bar({ inputs: [...working, { ...done, say: { summary } } as OverlayInput], more: { view: "panel" } })]),
+  ...[...told("done"), ...told("folder").map(([code, folder]): [string, Say] => [code, one("done.folderOpened", { folder })])]
+    .map(([code, summary]): [string, Screen] => [code, bar({ inputs: [...working, { ...done, say: { summary } } as OverlayInput], more: { view: "panel" } })]),
   ...told("undo").map(([code, summary]): [string, Screen] => [code, bar({ inputs: [...working, { ...done, say: { summary } } as OverlayInput], more: { view: "panel" } })]),
   ["mascot prompt", (root, tag) => createMascotView(root, { invoke: async () => undefined }, () => () => {})(reduce(initialState({ uiLocale: tag }), open))],
 ];
@@ -707,7 +709,8 @@ const WIZARD: [string, Screen][] = [
   ["ready, mac, no voice", wizard((api) => { kept(api); api.dictation = false; })],
   ["ready, windows", wizard((api) => { talks("dictation")(api); api.platform = () => "windows"; }, go(NOT_NOW))],
   ["ready, linux, asks before each", wizard((api) => { kept(api); api.confirmAll = true; api.platform = () => "linux"; api.dictation = false; }, go(NOT_NOW))],
-  ["ready, nothing asks", wizard((api) => { kept(api); api.pauseOnInput = false; api.confirmRisky = false; })],
+  ["ready, safe mode", wizard((api) => { kept(api); api.confirmRisky = true; })],
+  ["ready, does not pause", wizard((api) => { kept(api); api.pauseOnInput = false; })],
   ["ready, connected", wizard(answers("ok"), connects(GO_ON))],
   ["ready, not connected", wizard(answers("missing"), connects(NOT_NOW))],
   ["ready, nothing set up", wizard(() => {}, go(NOT_NOW, NOT_NOW))],
@@ -715,4 +718,20 @@ const WIZARD: [string, Screen][] = [
   ["ready, Demo", wizard(granted, go(DEMO))],
 ];
 
-export const SCREENS: Record<string, [string, Screen][]> = { bar: BAR, settings: SETTINGS, setup: WIZARD };
+// ---- what rings ---------------------------------------------------------------------------------
+
+const alarm = (ringing: Ringing, silent = false): Screen => async (root, tag) => {
+  const tone = { finishRepeats: () => {}, repeating: () => false, play: () => { if (silent) throw new Error("audio"); }, stop: () => {} };
+  createAlarmView(root, { answer: () => Promise.reject("E1"), tone, locale: () => tag, now: () => new Date(NOW) })(ringing);
+  if (!silent) root.querySelector("button")?.click();
+  await flush();
+};
+const dueNow = { due: NOW / 1000, text: "", late: false };
+const ALARM: [string, Screen][] = [
+  ["a timer, an alarm and a reminder ring", alarm({ revision: 1, rings: [{ ...dueNow, id: "a", kind: "timer" }, { ...dueNow, id: "b", kind: "alarm", late: true }, { ...dueNow, id: "c", kind: "reminder" }], unread: null })],
+  ["the speaker is unavailable", alarm({ revision: 1, rings: [{ ...dueNow, id: "a", kind: "timer" }], unread: null }, true)],
+  ["the alarm window cannot fetch its rows", (root, tag) => alarmRetry(root, tag, () => {})],
+  ["the timers cannot be read", alarm({ revision: 1, rings: [], unread: "D1" })],
+];
+
+export const SCREENS: Record<string, [string, Screen][]> = { bar: BAR, settings: SETTINGS, setup: WIZARD, alarm: ALARM };

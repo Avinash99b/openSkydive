@@ -16,13 +16,21 @@ import json
 import os
 import math
 import re
+import sys
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
+from functools import wraps
+from itertools import islice
+from typing import TypeVar
 
 from .app_selector import DESCRIPTION as APP_DESCRIPTION
 from .app_selector import MAX_CANDIDATES, Selector, candidates, selector
-from .element_labels import tree_labels
+from .chords import MAY_OPEN, SAFE_CHORDS, is_typing, normalize_chord, risky_chord
+from .element_labels import MAX_ELEMENTS, NOT_READ, numbers_with, text_inside, tree_labels
+from .element_sets import TooMuch
 from .gate import _ROLES, risky_element, risky_words
-from .tree_lines import elements_on
+from .read_ahead import while_wanted
+from .tree_lines import Element, alike_on, by_themselves_on, elements_on, words_on
 
 TOOL = "run_plan"
 KINDS = ("click", "double_click", "type", "key", "scroll", "wait")
@@ -34,12 +42,17 @@ MAX_WAIT = 10.0
 # a cut step has typed only part of its text; 200 characters leave 75 ms a character. Not measured on a desktop: the
 # driver's typing speed per system is not known here (review of #159, N2).
 MAX_TYPE_CHARS = 200
+MAX_PASTE_CHARS = 4000  # text of several lines, which goes in at once
 
 
 def type_length(text: str) -> int:
     """How long a type step's text is against MAX_TYPE_CHARS: in UTF-16 units, so an emoji or another character outside
     the Basic Multilingual Plane counts as two, as a driver that sends one key event per UTF-16 unit types it."""
     return len(text.encode("utf-16-le", "surrogatepass")) // 2
+
+
+def _most_chars(text: str) -> int:
+    return MAX_PASTE_CHARS if breaks_a_line(text) else MAX_TYPE_CHARS
 
 
 def has_lone_surrogate(text: str) -> bool:
@@ -51,9 +64,24 @@ LONE_SURROGATE = "type text holds a lone UTF-16 surrogate (half of an emoji's pa
 
 
 def too_long(number: int, text: str) -> str:
-    return (f"step {number} types {type_length(text)} characters, more than one step may type ({MAX_TYPE_CHARS}): "
+    return (f"step {number} types {type_length(text)} characters, more than one step may type ({_most_chars(text)}): "
             "split it into several type steps, in order")
 MAX_PAGES = 10.0
+_BREAKS = re.compile(r"[\r\n]")
+
+
+def breaks_a_line(text: str | None) -> bool:
+    """Whether this text has several lines. It is pasted: the driver's type_text loses line breaks in Notepad."""
+    return _BREAKS.search(text or "") is not None
+
+
+def text_rule(platform: str) -> str:
+    """What a type step's text may hold, for the model. Several lines in one step were tried on Windows only."""
+    line = f"one line of text, at most {MAX_TYPE_CHARS} characters (more in several type steps)"
+    if platform != "win32":
+        return line
+    return (f"{line}; or text of several lines with its line breaks and no tabs, at most {MAX_PASTE_CHARS} characters, "
+            "which is pasted: check it with screen_change")
 
 STEP_SCHEMA = {
     "type": "object",
@@ -70,12 +98,14 @@ STEP_SCHEMA = {
             "type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2,
             "description": "Instead of `element`: a point in the app's latest screenshot, in its pixels.",
         },
-        "text": {"type": "string", "description": f"type: one line of text, at most {MAX_TYPE_CHARS} characters (more "
-                                                   "in several type steps). key: a key or chord such as 'cmd+a'."},
+        "text": {"type": "string", "description": f"type: {text_rule(sys.platform)}. "
+                                                   "key: a key or chord such as 'cmd+a'."},
         "direction": {"type": "string", "enum": list(DIRECTIONS)},
         "pages": {"type": "number", "description": f"scroll: pages, at most {MAX_PAGES:g}; default 1."},
         "seconds": {"type": "number", "description": f"wait: seconds, at most {MAX_WAIT:g}."},
-        "risky": {"type": "boolean", "description": "True if it sends, submits, deletes, pays or is hard to undo."},
+        "risky": {"type": "boolean", "description": "True if it sends, submits, deletes, pays or is hard to undo. In a terminal or a "
+                                                    "box that runs commands always give it: true if the command changes or "
+                                                    "deletes something that is hard to undo, false if not."},
         "expect": {
             "type": "object",
             "additionalProperties": False,
@@ -153,7 +183,9 @@ predict (a page loads, a menu or dialog opens, a list scrolls).
   turn into another as you click (a stock running out turns "add one" into a paid rush), give each click
   a `tree_text` or `screen_change` check, which reads the app again before the next step.
 - Mark a step `risky` when it sends, submits, deletes, pays or is otherwise hard to undo: the user is
-  asked before it runs, and a "no" ends the plan. Typing where a password field is shown, and every
+  asked before it runs, and a "no" ends the plan. When a step types into a terminal or a box that runs
+  commands, always write `risky`: `true` if the command changes or deletes something that is hard to undo,
+  or you cannot tell, `false` if it only shows something or is easy to undo. Typing where a password field is shown, and every
   shortcut other than cmd's copy, cut, paste, undo, redo, select all and find, and moving the cursor,
   are asked about without the mark.
 - When the last step's `tree_text` check proves the task is complete, always set `done: true` and a
@@ -165,52 +197,6 @@ predict (a page loads, a menu or dialog opens, a list scrolls).
 - A step that failed with `target process exited or changed` did not run: the app quit or restarted,
   and run_plan listed the apps once. Read the app before you do it again.
 """
-
-# Key chords that do something hard to take back, recognised from the chord alone, on any of the three
-# desktops (PR #6's executor/risk.py, which had only the macOS chords). A plain Return that submits is not
-# here: that needs the step's own risky flag or the gate's words.
-_MODIFIERS = {
-    "cmd": "super", "command": "super", "meta": "super", "super": "super", "win": "super",
-    "ctrl": "ctrl", "control": "ctrl", "alt": "alt", "option": "alt", "opt": "alt", "shift": "shift",
-}
-_KEY_NAMES = {"enter": "return", "esc": "escape", "del": "delete", "backspace": "backspace"}
-_RISKY_CHORDS = {
-    "super+q": "quits the app",
-    "super+w": "closes the window or tab",
-    "super+alt+w": "closes all windows",
-    "super+return": "sends (mail, chat)",
-    "super+backspace": "deletes (moves to Trash, deletes a message or line)",
-    "super+delete": "deletes (moves to Trash, deletes a message or line)",
-    "super+shift+backspace": "empties the Trash",
-    "super+alt+shift+backspace": "empties the Trash without asking",
-    "super+shift+q": "logs out",
-    "super+alt+shift+q": "logs out without asking",
-    "super+ctrl+q": "locks the screen",
-    "super+alt+escape": "opens Force Quit",
-    "alt+f4": "closes the window",
-    "ctrl+w": "closes the window or tab",
-    "ctrl+q": "quits the app",
-    "ctrl+return": "sends (mail, chat)",
-    "shift+delete": "deletes without the Recycle Bin",
-}
-_ORDER = ("super", "ctrl", "alt", "shift")
-# Chords with a modifier that only edit, select or move within what has the focus. Any other chord with
-# a modifier is asked about: a list of the dangerous ones is never complete (one more modifier, another
-# desktop's binding), a list of the harmless ones can be.
-# Ctrl+C and Ctrl+Z interrupt and suspend in a terminal: there, every key is asked about (runs_commands.py). So are
-# Ctrl+N, Ctrl+Shift+N and Ctrl+T, which elsewhere open something empty, Ctrl+L, which goes to an address bar (not Super+L:
-# Win+L locks the screen), and Ctrl+S, which saves the file that is open or
-# asks for a name: replacing another file is asked about where the app asks (gate.py).
-_NAVIGATION = ("left", "right", "up", "down", "home", "end", "pageup", "pagedown")
-# Not asked about, but what follows needs a check first.
-_MAY_OPEN = frozenset({"ctrl+n", "ctrl+shift+n", "ctrl+t", "ctrl+s", "ctrl+l"})
-_SAFE_CHORDS = frozenset(
-    [f"{m}+{k}" for m in ("super", "ctrl") for k in ("a", "x", "v", "y", "f", "g", *_NAVIGATION)]
-    + [f"super+{k}" for k in ("c", "z")] + [f"ctrl+{k}" for k in ("c", "z")] + [*_MAY_OPEN]
-    + [f"{m}+shift+{k}" for m in ("super", "ctrl") for k in ("z", "g", *_NAVIGATION)]
-    + [f"shift+{k}" for k in ("tab", *_NAVIGATION)]
-    + [f"alt+{k}" for k in _NAVIGATION] + [f"alt+shift+{k}" for k in _NAVIGATION]
-)
 
 
 class InvalidStep(ValueError):
@@ -239,6 +225,7 @@ class Step:
     pages: float = 1.0
     seconds: float = 0.0
     risky: bool = False
+    harmless: bool = False  # the model wrote ``risky: false``; left out, nothing is known
     window: int | None = None  # where typing or a key with no element goes, as the tree numbers it
     corrected: str = ""  # what the report says when the step presses another key than the model wrote (_digit_key)
 
@@ -261,56 +248,6 @@ class Plan:
     unchecked: bool = False  # a step whose check was left out runs with none: what it did is not known at the end
 
 
-def normalize_chord(chord: str) -> str:
-    """'Cmd+Shift+T' -> 'super+shift+t': modifiers in a fixed order, the key last, all lower case."""
-    text = chord.strip()
-    if text == "+":
-        return "+"
-    parts = [p.strip() for p in text.split("+")]
-    if text.endswith("++"):
-        parts = parts[:-2] + ["+"]
-    *mods, key = parts
-    if not key:
-        raise ValueError(f"empty key in {chord!r}")
-    try:
-        names = {_MODIFIERS[m.lower()] for m in mods}
-    except KeyError as error:
-        raise ValueError(f"unknown modifier {error.args[0]!r} in {chord!r}") from None
-    key = key.lower()
-    return "+".join([m for m in _ORDER if m in names] + [_KEY_NAMES.get(key, key)])
-
-
-def _typing(name: str) -> bool:
-    """A printable character, alone or with Shift (`+`, `shift+8`): what typing it would send."""
-    key = name.removeprefix("shift+")
-    return len(key) == 1 and key.isprintable() and not key.isspace()
-
-
-def unreadable_chord(chord: str) -> bool:
-    """Whether a key step's chord is one this cannot read: it is asked about, and sent as written."""
-    try:
-        normalize_chord(chord)
-    except ValueError:
-        return True
-    return False
-
-
-def risky_chord(chord: str) -> str | None:
-    """Why a key step needs the user's yes: a chord with a modifier that is not only editing or moving.
-
-    A key with no modifier (Return, Escape, a letter, Delete) is judged as typing is: by the step's
-    own risky mark and the gate. A chord that cannot be read is asked about.
-    """
-    try:
-        name = normalize_chord(chord)
-    except ValueError:
-        return f"key {chord!r} is not a chord this can read"
-    if "+" not in name or name in _SAFE_CHORDS or _typing(name):
-        return None
-    why = _RISKY_CHORDS.get(name)
-    return f"key {name} {why}" if why is not None else f"key {name} is a shortcut not known to be harmless"
-
-
 # ---- the tree ------------------------------------------------------------------------------------
 
 # A password field as the driver writes it: its role (Chinese or English), or the driver's own attribute,
@@ -325,15 +262,14 @@ _TOGGLE = re.compile(
 )
 
 
-def tree_elements(tree: str) -> frozenset[int]:
-    """The element numbers a tree shows."""
-    return frozenset(element.number for line in tree.splitlines() for element in elements_on(line))
-
-
 def _element(tree: str, number: int) -> tuple[str, str]:
     """The line an element is on and its own words. A number inside an element's text ("Total: 5 items") is not
     an element."""
     for line in tree.splitlines():
+        if alike := alike_on(line):
+            if number in alike:
+                return line.strip(), alike.words
+            continue
         for element in elements_on(line):
             if element.number == number:
                 return line.strip(), element.words
@@ -377,7 +313,7 @@ def words_of(tree: str) -> str:
 
 
 def _without_numbers(line: str) -> str:
-    for element in reversed(elements_on(line)):
+    for element in reversed(by_themselves_on(line)):
         if element.at is not None:
             line = line[:element.at] + line[element.at:].lstrip("0123456789")
     return line
@@ -388,6 +324,8 @@ def _without_numbers(line: str) -> str:
 _FOCUS_MARK = "reports focus"
 _ROLE_STATES = re.compile(
     rf"^(\s*(?:\[[ xX✓-]?\] )?(?:(?:{'|'.join(_ROLES)}|[^\s()]+) )?)\(([^()]*)\)", re.IGNORECASE)
+_ROLE = re.compile(rf"^\s*(?:\[[ xX✓-]?\] )?(?:{'|'.join(sorted(_ROLES, key=len, reverse=True))}|\S+)(?: |$)",
+                   re.IGNORECASE)
 
 
 def without_focus(words: str) -> str:
@@ -407,7 +345,7 @@ def _tree_without_focus(tree: str) -> str:
 
 
 def _line_without_focus(line: str) -> str:
-    for element in reversed(elements_on(line)):
+    for element in reversed(by_themselves_on(line)):
         if element.at is not None:
             start = element.at + len(f"{element.number} ")
             line = line[:start] + without_focus(element.words) + line[start + len(element.words):]
@@ -429,13 +367,15 @@ def _one_form(words: str) -> str:
 
 # Digits in groups of three, all parted by the same mark: a comma, or the no-break, narrow no-break or thin space of
 # other region formats. An ordinary space also parts two numbers, and a point is a decimal mark: neither counts.
-# With such a space beside another digit, or a decimal part after the spaces, the text stays as it is.
+# With such a space beside another digit, or a decimal part after the spaces, the text stays as it is. A comma or a point
+# is part of the number only with a digit on its other side: "Total 39,483, tax 5" has 39483. The driver's wait for a
+# text (scripts/computer-use-patches/0017) finds these numbers too.
 _GAPS = "\u00a0\u202f\u2009"
 _GROUPED = re.compile(
-    rf"(?<![\d.,])(?<!\d[{_GAPS}])\d{{1,3}}(?:(?:,\d{{3}})+|([{_GAPS}])\d{{3}}(?:\1\d{{3}})*(?!\.\d))(?![\d,]|[{_GAPS}]\d)")
+    rf"(?<!\d)(?<!\d[.,{_GAPS}])\d{{1,3}}(?:(?:,\d{{3}})+|([{_GAPS}])\d{{3}}(?:\1\d{{3}})*(?!\.\d))(?![,{_GAPS}]?\d)")
 
 
-def _ungrouped(text: str) -> str:
+def ungrouped(text: str) -> str:
     """The text with each number written without the marks between its groups of three digits."""
     return _GROUPED.sub(lambda m: m[0].replace(m[1] or ",", ""), text)
 
@@ -444,9 +384,9 @@ _QUOTED_WHOLE_NUMBER = re.compile(r'"([-−]?\d{4,})(?:"|\Z)')  # a check may le
 
 
 def _plain_numbers(text: str) -> str:
-    """``_ungrouped``, and without the quotes around a whole number: the driver quotes a text that has a comma,
+    """``ungrouped``, and without the quotes around a whole number: the driver quotes a text that has a comma,
     so the same number is ``text "1,368"`` in one app and ``text 1368`` in another."""
-    return _QUOTED_WHOLE_NUMBER.sub(r"\1", _ungrouped(text))
+    return _QUOTED_WHOLE_NUMBER.sub(r"\1", ungrouped(text))
 
 
 def count_shown(text: str, tree: str, entered: tuple[list[str], list[str]] | None = None) -> int:
@@ -459,9 +399,9 @@ def count_shown(text: str, tree: str, entered: tuple[list[str], list[str]] | Non
     if _FOCUS_MARK not in text:
         tree = _tree_without_focus(tree)
     text, words = visible(text), visible(words_of(tree))
-    if re.search(r"\d{4}", _ungrouped(text)) and "Value:" not in text:
+    if re.search(r"\d{4}", ungrouped(text)) and "Value:" not in text:
         text, words = _plain_numbers(text), _plain_numbers(words)
-        entered = entered and tuple([_ungrouped(t) for t in part] for part in entered)
+        entered = entered and tuple([ungrouped(t) for t in part] for part in entered)
     if entered is not None:
         words = _hide_input(words, *entered)
     if _UNCLOSED_NUMBER.search(text):
@@ -568,10 +508,20 @@ def entered(steps) -> tuple[list[str], list[str]]:
             runs.append(run)
             run = ""
         if step.kind == "type" and step.text and visible(step.text).strip():
-            typed.append(visible(step.text).strip())
+            typed += _as_shown(visible(step.text).strip())
     if run:
         runs.append(run)
     return typed, runs
+
+
+def _as_shown(text: str) -> list[str]:
+    """A typed text as a tree may show it: several lines each alone, or together with any sign for the line break."""
+    if not breaks_a_line(text):
+        return [text]
+    written = re.split(r"\r\n?|\n", text)
+    lines = [line.strip() for line in written]
+    signs = ("\r\n", "\n", "\r", "\\r\\n", "\\n", "\\r", " ")
+    return [*filter(None, lines), *(sign.join(each) for sign in signs for each in (written, lines))]
 
 
 def _hide_input(words: str, typed: list[str], runs: list[str]) -> str:
@@ -596,7 +546,7 @@ def check_is_input(text: str, steps, before: str | None, after: str) -> bool:
     text or of a run of pressed keys, however either groups its digits; or, with those entries (whole) blotted
     out of both trees, the text no longer shows more often after the steps than before them."""
     typed, runs = entered(steps)
-    for form in (_ungrouped, _joined):
+    for form in (ungrouped, _joined):
         sources = [form(source) for source in (*typed, *runs)]
         value = form(visible(text)).strip().strip("\"'").strip()
         parts = value.split(None, 1)
@@ -634,18 +584,38 @@ class Arrival:
     signs: bool = False
 
 
+T = TypeVar("T")
+
+
+def _when_too_much(answer: T) -> Callable[[Callable[..., T]], Callable[..., T]]:
+    """What a check answers when a tree names too many elements to look at each (``_each_element``)."""
+    def checked(check: Callable[..., T]) -> Callable[..., T]:
+        @wraps(check)
+        def checks(*given) -> T:
+            try:
+                return check(*given)
+            except TooMuch:
+                return answer
+        return checks
+    return checked
+
+
+@_when_too_much(None)
 def input_arrived(step: Step, steps, first: str, before: str, after: str, fresh: bool, interpreted: bool) -> Arrival | None:
     """Whether a step's input arrived where it had to, or None: it did not, it cannot be told, or the check says more
     than the input. ``steps`` ran so far, this one last; ``first`` is the tree from before the entry it belongs to
     (``begins_entry``), ``before`` the last read before it, and ``fresh`` says that no other step ran since that read.
 
-    A click on a text field: that field has the focus. Tab: the text field its check names got it. Typing, or a key of
-    one character: ``_in_field`` when it went to a text field, else ``_in_window``. Any other step does something else
-    than enter input, and only its check says whether it did."""
+    A click on a text field: that field has the focus. On anything else: the check's text shows in elements
+    that follow each other (``_shown_across``). Tab: the text field its check names got it. Typing, or a key of one
+    character: ``_in_field`` when it went to a text field, else ``_in_window``. Any other step does something else than
+    enter input, and only its check says whether it did."""
     text = step.expect.text if step.expect.kind == "tree_text" else None
     if step.kind in ("click", "double_click") and step.element is not None:
         there = step.element in focused(after) and _is_text_field(element_label(after, step.element))
-        return Arrival(True) if there and (text is None or _says_only(text, "", step.element, after, True)) else None
+        if there:
+            return Arrival(True) if text is None or _says_only(text, "", step.element, after, True) else None
+        return Arrival(True) if text is not None and _shown_across(text, before, after) else None
     if text is None:
         return None
     if moves_the_focus(step):
@@ -657,7 +627,7 @@ def input_arrived(step: Step, steps, first: str, before: str, after: str, fresh:
     field = step.element if step.element is not None else _focused_field(after)
     if field is not None and _is_text_field(element_label(after, field)):
         return _in_field(step, steps, field, before, after, fresh)
-    if step.element is not None or any(_is_text_field(element_label(tree, n)) for tree in (before, after) for n in focused(tree)):
+    if step.element is not None or _focused_fields(before) or _focused_fields(after):
         return None
     return _in_window(step, steps, first, before, after, fresh, interpreted)
 
@@ -683,6 +653,7 @@ def _on_its_way(typed: str, before: str, now: str) -> bool:
     return any(at + _same_start(typed, now[at:]) >= len(now) - end for at in range(_same_start(before, now) + 1))
 
 
+@_when_too_much(None)
 def went_to_field(step: Step, tree: str) -> tuple[int, str] | None:
     """Where a step's input went, the element it names or the text field with the focus, and what that shows now: its
     value, or its words when the tree gives none."""
@@ -721,7 +692,7 @@ def _in_window(step: Step, steps, first: str, before: str, after: str, fresh: bo
 
     if old.get(shows) != new[shows] and ends_in(shows, typed) and named(shows):
         return held(shows, 0)
-    for other in new:
+    for other in while_wanted(new):
         if other == shows or other not in base or base[other] == new[other] or (
                 old.get(other) == new[other] and old.get(shows) == new[shows]):
             continue
@@ -735,13 +706,113 @@ def _in_window(step: Step, steps, first: str, before: str, after: str, fresh: bo
     worked_out = any(  # "3 +" after 1+2+1: the app has gone past what was typed, so the 1 beside it is the last one
         base[n] != new[n] and new[n] and not new[n][-1].isalnum()
         and not any(ends_in(n, typed[:cut]) for cut in range(1, len(typed) + 1))
-        for n in new if n != shows and n in base)
+        for n in while_wanted(new) if n != shows and n in base)
     return Arrival(filling=not worked_out and _plain_text(entry).startswith(part))
+
+
+def _shown_across(text: str, before: str, after: str) -> bool:
+    """Whether a check's text shows in elements that follow each other in the tree, and did not before: read in that
+    order, spaces aside, the end of the first and the whole text of each next one ("Quantity" and 2 for "Quantity 2").
+    Buttons between them, and the icons in those, are passed over: they say what can be done, not what the app shows.
+
+    Of the element that kept the focus, which is known to show the input, the end is enough: "1 +" and "Display is 2"
+    show "1+2", also when the check begins as that element does ("Display is 1+2"). Any other element that says more is
+    about something else: "Name:" and "Email: Bob" do not show "Name: Bob"."""
+    wanted, shows = _tokens(text), _innermost_focus(after)
+    if shows is None or shows != _innermost_focus(before):
+        return _across(wanted, after) and not _across(wanted, before)
+    name = _same_start(wanted, _own_words(element_label(after, shows))[0])
+    return any(_across(wanted[skip:], after, shows, skip) and not _across(wanted[skip:], before, shows, skip)
+               for skip in {0, name})
+
+
+def _across(wanted: list[str], tree: str, shows: int | None = None, name: int = 0) -> bool:
+    """``_shown_across`` for one tree, whose element ``shows`` may say more, and must end the text after the first
+    ``name`` words of its own when there are any."""
+    elements = tree_words(tree)
+    icons = {text_inside(words) for words in while_wanted(elements.values())}
+    parts: set[int] = set()  # how much of the text the elements up to this one may show
+    for number, words in while_wanted(elements.items()):
+        shown, starts = _own_words(words)
+        if not shown or number in icons or _plain(words).startswith(tuple(f"{role} " for role in _ROLES[1])):
+            continue
+        ends = [n for n, word in enumerate(wanted, 1) if word == shown[-1]]
+        now = set()
+        for end in ends:
+            for start in (0, *parts):
+                at = len(shown) - (end - start)
+                if start < end and at in starts and shown[at:] == wanted[start:end] and (
+                        not start or not at or number == shows):
+                    if end < len(wanted):
+                        now.add(end)
+                    elif not name or number == shows and at >= name:
+                        return True
+        parts = now
+    return False
+
+
+_WHOLE_NUMBER = re.compile(r"\d+(?:[.,:]\d+)*")
+
+
+@_when_too_much(False)
+def guessed_wrong(text: str, step: Step, was_shown: dict[int, set[str]], before: str, after: str, fresh: bool) -> bool:
+    """Whether a click entered its input and its check only guessed wrong how the app would show it: "1+2+1" where a
+    calculator has made 3 of 1+2. The element with the focus, the same as before, shows what came in:
+
+    - A check that ends in a word or a number names what the click enters, so that is what the element must end in.
+      One that ends in a sign ("1+2+") does not say what shows then: the element must have changed, and by this click
+      (``fresh``: no other step ran since the tree before). It must name several numbers, which the app may have made
+      one of, and a sign that this element has not shown: "100%" is a value, and another one is not what was asked.
+    - Only the element's last word changed. In "Page 4 of 5" that is not what the click changed.
+    - Every other word and number of the check stood in that element after an earlier step (``was_shown``). One that has
+      not ("Saved") asks for something else than the input, and stays a check.
+    - No new word shows anywhere, as an error would; numbers and signs may change."""
+    shows = _innermost_focus(after)
+    if shows is None or shows == step.element or shows != _innermost_focus(before):
+        return False
+    wanted, (now, starts) = _tokens(text), _own_words(element_label(after, shows))
+    was, began = _own_words(element_label(before, shows))
+    if not now or now == was or now[:max(starts)] != was[:max(began, default=0)]:
+        return False
+    if wanted and wanted[-1][0].isalnum():
+        last = now[max(starts):]
+        if wanted[-len(last):] != last:
+            return False
+        wanted = wanted[:-len(last)]
+    elif not fresh or len(_WHOLE_NUMBER.findall(text)) < 2 or wanted and wanted[-1] in was_shown.get(shows, set()):
+        return False
+    said = {word for word in wanted if word[0].isalnum()}
+    return bool(said) and said <= was_shown.get(shows, set()) and _said(after) <= _said(before)
+
+
+@_when_too_much(None)
+def focus_shows(tree: str) -> tuple[int, set[str]] | None:
+    """The element with the focus, and the words, numbers and signs it shows."""
+    shows = _innermost_focus(tree)
+    return None if shows is None else (shows, set(_own_words(element_label(tree, shows))[0]))
+
+
+def _said(tree: str) -> set[str]:
+    """Every word a tree shows, numbers aside, but for what its buttons are called."""
+    return {word for words in while_wanted(tree_words(tree).values())
+            if not _plain(words).startswith(tuple(f"{role} " for role in _ROLES[1]))
+            for word in _own_words(words)[0] if word[0].isalpha()}
+
+
+def _own_words(words: str) -> tuple[list[str], set[int]]:
+    """The tokens of an element's text, without its role, and where a word begins among them: 0.2 and -2 are one each,
+    so neither ends in 2."""
+    shown: list[str] = []
+    starts = set()
+    for word in ungrouped(visible(_ROLE.sub("", _spoken(words)))).split():
+        starts.add(len(shown))
+        shown += _tokens(word)
+    return shown, starts
 
 
 def _tokens(text: str) -> list[str]:
     """Runs of letters or digits, and each sign, without the quotes the driver puts around a text."""
-    return re.findall(r"[^\W_]+|[^\w\s\"]|_", _ungrouped(visible(text)).casefold())
+    return re.findall(r"[^\W_]+|[^\w\s\"]|_", ungrouped(visible(text)).casefold())
 
 
 def _same_start(before, shown) -> int:
@@ -761,6 +832,7 @@ def _ends_in(before: list[str], shown: list[str], typed: list[str]) -> bool:
         for n, (a, b) in enumerate(zip(typed, shown[start:])))
 
 
+@_when_too_much(False)
 def result_of_entry(text: str, steps, before: str, after: str) -> bool:
     """Whether a check names the whole result that now stands where the entry before the last step stood: the element
     with the focus ended in the last part of that entry, and ends in the result, with the rest of it as before."""
@@ -786,6 +858,8 @@ def is_entry(step: Step) -> bool:
 
 
 def _entered(step: Step) -> str:
+    if breaks_a_line(step.text):
+        return ""  # no tree shows it as it was entered, and a terminal runs it
     return (step.text or "") if step.kind == "type" else _pressed(step) if step.kind == "key" else ""
 
 
@@ -875,7 +949,7 @@ def _field_name(words: str) -> frozenset[str]:
     return _name_after_states(words) or frozenset(_words(name[len(role):]))
 
 
-_STATED = re.compile(r'^[^("]*\([^()]*\b(?:focusable|text-input)\b[^()]*\)')
+_STATED = re.compile(r'^[^("]*\((?=[^()]*\))[^()]*\b(?:focusable|text-input)\b[^()]*\)')
 
 
 def _name_after_states(words: str) -> frozenset[str]:
@@ -885,12 +959,25 @@ def _name_after_states(words: str) -> frozenset[str]:
 
 
 def _words(text: str) -> list[str]:
-    return re.findall(r"[^\W_]+", _ungrouped(visible(text)).casefold())
+    return re.findall(r"[^\W_]+", ungrouped(visible(text)).casefold())
 
 
 def tree_words(tree: str) -> dict[int, str]:
     """Every element's number and words, in the tree's order."""
-    return {element.number: element.words for line in tree.splitlines() for element in elements_on(line)}
+    return {element.number: element.words for element in _each_element(tree)}
+
+
+def _each_element(tree: str) -> Iterator[Element]:
+    """Every element on every line. A short line can name thousands together, and a page can write many such lines: past
+    MAX_ELEMENTS named so, which no window comes near, nothing is said of the tree (``TooMuch``)."""
+    together = 0
+    for line in while_wanted(tree.splitlines()):
+        elements = elements_on(line)
+        if elements and alike_on(line):
+            together += len(elements)
+            if together > MAX_ELEMENTS:
+                raise TooMuch
+        yield from elements
 
 
 def _spoken(words: str) -> str:
@@ -914,8 +1001,17 @@ def _innermost_focus(tree: str) -> int | None:
 
 
 def _focused_field(tree: str) -> int | None:
-    fields = [number for number in focused(tree) if _is_text_field(element_label(tree, number))]
+    fields = _focused_fields(tree)
     return fields[0] if len(fields) == 1 else None
+
+
+def _focused_fields(tree: str) -> list[int]:
+    having = focused(tree)
+    labels: dict[int, str] = {}
+    for element in _each_element(tree):
+        if element.number in having:
+            labels.setdefault(element.number, element.words)  # as ``element_label``
+    return [number for number, words in labels.items() if _is_text_field(words)]
 
 
 def _is_text_field(words: str) -> bool:
@@ -953,17 +1049,20 @@ def may_do_harm(step: Step, tree: str) -> bool:
     What the app does with a plain Return, a terminal say, only the bridge knows (``Desktop.asks``)."""
     if step.kind == "wait":
         return False
-    labels = [step.label or "", *(tree_labels(tree).get(step.element, []) if step.element is not None else [])]
+    shown = tree_labels(tree) if step.element is not None else {}
+    if shown is NOT_READ:
+        return True
+    labels = [step.label or "", *shown.get(step.element, [])]
     if step.at is not None or step.risk() or risky_words(step.title) or risky_element("\n".join(labels)):
         return True
     name = _key_name(step) if step.kind == "key" else ""
-    return step.kind == "key" and (not name or name in _DELETES or ("+" in name and not _typing(name)))
+    return step.kind == "key" and (not name or name in _DELETES or ("+" in name and not is_typing(name)))
 
 
 def has_secret_field(tree: str | None) -> bool:
     """Whether the tree shows a password field anywhere."""
     return tree is not None and any(
-        _SECRET.search(element.words) for line in tree.splitlines() if _SECRET.search(line) for element in elements_on(line))
+        _SECRET.search(words) for line in tree.splitlines() if _SECRET.search(line) for words in words_on(line))
 
 
 def is_secret_field(tree: str, number: int | None) -> bool:
@@ -989,7 +1088,9 @@ def focus_may_be_secret(tree: str | None, since: list) -> bool:
         return False
     focus: int | None = reported_focus(tree)
     for step in since:
-        if step.kind in ("click", "double_click", "type") and step.element is not None:
+        if step.kind == "type" and breaks_a_line(step.text):
+            focus = None
+        elif step.kind in ("click", "double_click", "type") and step.element is not None:
             focus = step.element
         elif step.kind in ("click", "double_click") or (
                 step.kind == "key" and (may_open_a_window(step) or _key_name(step) in ("tab", "shift+tab"))):
@@ -1148,13 +1249,14 @@ def clicked_field(steps) -> Step | None:
     for step in reversed(steps):
         if step.kind in ("click", "double_click"):
             return step if step.element is not None and typed <= {step.element} else None
-        if step.kind == "type":
+        if step.kind == "type" and not breaks_a_line(step.text):
             typed.add(step.element)
         elif step.kind != "wait":
             return None
     return None
 
 
+@_when_too_much("the app shows too many elements to tell which one has the focus")
 def why_not_into(field: int, window: int | None, tree: str) -> str | None:
     """Why text for this text field is not sent to it, or None: the tree, read since the click on it, says that it has
     the focus, alone among the text fields, and that no dialog is there. ``window`` is the one the step names; that
@@ -1325,7 +1427,11 @@ def read_step(data: object, tree: str | None) -> Step:
     risky = data.get("risky", False)
     if not isinstance(risky, bool):
         raise InvalidStep("risky must be true or false")
-    expect = _expect(data.get("expect"))
+    asked = data.get("expect")
+    if kind in ("click", "double_click") and text and asked in ("tree_text", {"kind": "tree_text"}):
+        # The check's text written beside `expect`, not in it. A click has no text of its own, so it can be nothing else.
+        asked, text = {"kind": "tree_text", "text": text}, None
+    expect = _expect(asked)
     if kind in ("click", "double_click") and (element is None) == (at is None):
         raise InvalidStep(f"{kind} needs exactly one of element or at")
     if kind == "scroll" and (element is None) == (at is None):
@@ -1339,13 +1445,15 @@ def read_step(data: object, tree: str | None) -> Step:
                           "point has one; use tree_text or screen_change")
     if kind in ("type", "key") and not text:
         raise InvalidStep(f"{kind} needs text")
-    if kind == "type" and any(ord(c) < 32 for c in data["text"]):
+    if kind == "type" and breaks_a_line(text) and sys.platform != "win32":
         raise InvalidStep("type text must be one line; press Return with a key step")
+    if kind == "type" and any(ord(c) < 32 for c in _BREAKS.sub("", data["text"])):
+        raise InvalidStep("type text takes no control characters; press Tab or Escape with a key step")
     if kind == "type" and has_lone_surrogate(data["text"]):
         raise InvalidStep(LONE_SURROGATE + ": send the whole character")
-    if kind == "type" and type_length(data["text"]) > MAX_TYPE_CHARS:
+    if kind == "type" and type_length(data["text"]) > _most_chars(data["text"]):
         raise InvalidStep(f"type text is {type_length(data['text'])} characters, more than one step may type "
-                          f"({MAX_TYPE_CHARS}): split it into several type steps, in order")
+                          f"({_most_chars(data['text'])}): split it into several type steps, in order")
     if kind == "scroll" and direction not in DIRECTIONS:
         raise InvalidStep(f"scroll needs direction, one of {list(DIRECTIONS)}")
     pages = _number(data, "pages") or 1.0
@@ -1377,7 +1485,15 @@ def read_step(data: object, tree: str | None) -> Step:
                           "showing its new state")
     if kind in ("type", "key") and tree is not None and is_secret_field(tree, element):
         risky = True  # the user's policy: a password is typed only after the user said yes (gate.py)
-    return Step(kind, title, expect, element, label, at, text, direction, pages, seconds, risky, window, corrected)
+    return Step(kind, title, expect, element, label, at, text, direction, pages, seconds, risky,
+                data.get("risky") is False and not risky, window, corrected)
+
+
+def _unsaid_check(typed: str) -> dict[str, str]:
+    """The check of a step written without one: a text of several lines stands in no tree as it was typed."""
+    if not typed.strip():
+        return {"kind": "none"}
+    return {"kind": "screen_change"} if breaks_a_line(typed) else {"kind": "tree_text", "text": typed}
 
 
 def _expect(data: object) -> Expect:
@@ -1399,7 +1515,7 @@ def _check_element(element: int, label: str | None, tree: str | None) -> None:
         raise InvalidStep("give `label` with `element`: the words after its number in the tree")
     if tree is None:
         return
-    if element not in tree_elements(tree):
+    if not element_line(tree, element):
         raise InvalidStep(f"element {element} is not in the app's tree now; read the app again")
     shown = element_label(tree, element)
     if shown and not labels_match(label, shown, str(element)):
@@ -1440,7 +1556,7 @@ def _digit_key(title: str, element: int, label: str | None, tree: str) -> tuple[
         raise InvalidStep(f"the step is titled {title!r}, which can mean a place in a code, and its element is the key "
                           f"{element_label(tree, element)!r}; title the step with the key it presses, such as "
                           "'Press 7', and use the number written in front of that key in the tree")
-    keys = [number for number, labels in shown.items() if _digit(labels) == digit]
+    keys = [*islice(numbers_with(shown, lambda labels: _digit(labels) == digit), 2)]
     if len(keys) == 1:
         return keys[0], element_label(tree, keys[0])
     raise InvalidStep(f"the step is titled {title!r} and its element is the key {element_label(tree, element)!r}; "
@@ -1463,8 +1579,10 @@ _PRESSES = frozenset({"return", "space", "escape"})  # press the focused or defa
 
 def may_open_a_window(step: Step) -> bool:
     """A step that can open a dialog or move the focus out of the window: a click; Return, Space or
-    Escape; a chord not known to only edit or move (cmd+o). A letter, a digit, Tab or an arrow stays
-    where it is, and so does typing (its text is one line)."""
+    Escape; a chord not known to only edit or move (cmd+o); text of several lines, which a terminal runs. A letter,
+    a digit, Tab or an arrow stays where it is, and so does typing one line."""
+    if step.kind == "type":
+        return breaks_a_line(step.text)
     if step.kind in ("click", "double_click"):
         return True
     if step.kind != "key":
@@ -1473,7 +1591,7 @@ def may_open_a_window(step: Step) -> bool:
         name = normalize_chord(step.text or "")
     except ValueError:
         return True
-    return name in _PRESSES or name in _MAY_OPEN or ("+" in name and name not in _SAFE_CHORDS and not _typing(name))
+    return name in _PRESSES or name in MAY_OPEN or ("+" in name and name not in SAFE_CHORDS and not is_typing(name))
 
 
 _SELECT_ALL = frozenset({"super+a", "ctrl+a"})
@@ -1520,7 +1638,7 @@ _PLAN_ENDS = frozenset({"done", "summary"})
 
 def read_plan(data: object, tree: str | None) -> Plan:
     """The plan in a tool input: every step is checked; the valid ones before the first invalid one run, except that a
-    type step longer than MAX_TYPE_CHARS anywhere in the plan stops all of it."""
+    type step with more text than one may have, anywhere in the plan, stops all of it."""
     if isinstance(data, str):
         try:
             data = json.loads(data)
@@ -1547,7 +1665,7 @@ def read_plan(data: object, tree: str | None) -> Plan:
             continue
         if has_lone_surrogate(item["text"]):
             raise InvalidStep(f"step {number}: {LONE_SURROGATE}: send the whole character; nothing was run")
-        if type_length(item["text"]) > MAX_TYPE_CHARS:
+        if type_length(item["text"]) > _most_chars(item["text"]):
             raise InvalidStep(f"{too_long(number, item['text'])}; nothing was run")
     steps, cut = [], ""
     unsaid: list[tuple[int, InvalidStep]] = []  # the steps with no `expect` at all
@@ -1559,8 +1677,7 @@ def read_plan(data: object, tree: str | None) -> Plan:
                 except InvalidStep as error:
                     unsaid.append((number, error))
                 own = item.get("text") if item.get("kind") == "type" else None
-                item = item | {"expect": {"kind": "tree_text", "text": own} if isinstance(own, str) and own.strip()
-                               else {"kind": "none"}}
+                item = item | {"expect": _unsaid_check(own if isinstance(own, str) else "")}
             step = read_step(item, tree)
             if unchecked_then_focus(steps, step):
                 raise InvalidStep(
@@ -1609,8 +1726,8 @@ def _at(step: Step) -> str:
 def step_code(app: Selector, step: Step, *, quick: str = "") -> str | None:
     """The SDK code that carries out this step through the app's object input; None for a wait.
 
-    ``quick``: what a click of an element says so that the driver cuts short what it does after it
-    (``driver_options.plan_quick_clicks``; ``PlanRun._unseen`` and ``_quick`` say when)."""
+    ``quick`` supplies a bridge-only observation option for a click or a checked final key.
+    PlanRun decides when the plan itself checks the result."""
     target = _place(app, step)
     window = "" if step.window is None else f", window={step.window}"
     match step.kind:
@@ -1622,9 +1739,11 @@ def step_code(app: Selector, step: Step, *, quick: str = "") -> str | None:
             option = "ClickOption(count=2)"
             return f"{target}.click({option})" if step.element is not None else f"{target}.click({option}, {_at(step)})"
         case "type":
-            return f"{target}.type_text({json.dumps(step.text, ensure_ascii=False)}{window})"
+            enter = "paste" if breaks_a_line(step.text) else "type_text"
+            return f"{target}.{enter}({json.dumps(step.text, ensure_ascii=False)}{window})"
         case "key":
-            return f"{target}.press_key({json.dumps(step.text, ensure_ascii=False)}{window})"
+            observation = f", {quick}" if quick else ""
+            return f"{target}.press_key({json.dumps(step.text, ensure_ascii=False)}{window}{observation})"
         case "scroll":
             where = "" if step.element is not None else f", {_at(step)}"
             return f"{target}.scroll({json.dumps(step.direction)}{where}, pages={step.pages:g})"
@@ -1649,8 +1768,15 @@ def is_element_read(code: str) -> bool:
     return bool(_ELEMENT_READ_CODE.fullmatch(code))
 
 
-def read_code(app: Selector) -> str:
-    """A read of the whole tree.
+# A line by which the driver says that a read of the whole tree leaves something out.
+LEFT_OUT = re.compile(r"^[+~]?[\t ]*(?:(?:Element \d+: )?Children\b(?![^:\n]*: 0/)[^\n]*(?:partial|offsets? [1-9])|"
+                      r"(?:Window|Captured|Application)[^:\n]* tree partial:)", re.M)
+# What the driver's error says of a read of a window that is no more.
+WINDOW_GONE = ("Window identity no longer exists", "working window lifetime ended")
+
+
+def read_code(app: Selector, window: int | None = None) -> str:
+    """A read of the whole tree, of this window or of the one in front.
 
     On one connection the driver delivers a later read only as what changed since it last gave that
     scope ("Tree: diff") or "Tree: unchanged", and every action's reply carries an observation that
@@ -1658,4 +1784,5 @@ def read_code(app: Selector) -> str:
     it is the same capture, delivered whole (computer-use 8f79c0b, views/pipeline.py; its contract
     test test_mcp_default_diff_delivery.py).
     """
-    return f"{app_handle(app)}.read(view=\"tree\", full=True)"
+    of_window = "" if window is None else f", window={window}"
+    return f"{app_handle(app)}.read(view=\"tree\", full=True{of_window})"

@@ -10,14 +10,14 @@ from openskydive_bridge.plan_runner import PlanRun, Reply
 from openskydive_bridge.plan_steps import (
     InvalidStep,
     count_shown,
+    element_line,
     has_secret_field,
     is_secret_field,
     is_toggle,
     read_plan,
-    tree_elements,
     words_of,
 )
-from openskydive_bridge.tree_lines import Element, elements_on, shared_roles
+from openskydive_bridge.tree_lines import Element, elements_on, pieces_on, shared_role
 
 from .test_plan_runner import instant, press
 from .test_plan_runner import plan as calculator_plan
@@ -125,7 +125,7 @@ def test_the_words_of_the_tree_keep_everything_but_the_numbers(form):
 @pytest.mark.parametrize("form", INSIDE)
 def test_a_number_inside_a_part_is_left_to_the_driver_s_read_of_the_element(form):
     shown = f"{HEAD}{INSIDE[form].replace('@', 'button Delete account')}\n"
-    assert 10 not in tree_elements(shown) and not asks(shown)
+    assert not element_line(shown, 10) and not asks(shown)
     with pytest.raises(InvalidStep, match="element 10 is not in the app's tree now"):
         plan(shown, kind="click", label="button Delete account", expect={"kind": "screen_change"})
 
@@ -135,7 +135,7 @@ def test_a_number_inside_a_part_is_left_to_the_driver_s_read_of_the_element(form
     "\t12 text A = 5 m", "\tSecondary Actions [elements 5–7]: \"Press\"", "\tWithin element 5:",
 ])
 def test_a_number_in_an_app_s_text_is_not_an_element(line):
-    assert 5 not in tree_elements(HEAD + line)
+    assert not element_line(HEAD + line, 5)
 
 
 def test_a_price_in_a_text_brings_no_question_about_another_button():
@@ -193,7 +193,7 @@ def test_members_written_without_their_shared_role_take_it():
 
 
 def test_a_number_in_the_shared_role_is_not_a_member():
-    assert shared_roles("\tElements 5–6, 10 [heading level 2 (clickable)]").keys() == {5, 6, 10}
+    assert [*shared_role("\tElements 5–6, 10 [heading level 2 (clickable)]").numbers()] == [5, 6, 10]
 
 
 @pytest.mark.parametrize(("line", "elements"), [
@@ -242,7 +242,7 @@ def test_a_long_text_is_read_once(start, pasted):
     line = start + (pasted * 50_000)[:50_000]
     began = time.process_time()
     elements_on(line)
-    shared_roles(line)
+    shared_role(line)
     ElementLabels().saw(HEAD + line)
     count_shown("Rush", HEAD + line)
     assert is_toggle(HEAD + line, 5) in (True, False) and has_secret_field(HEAD + line) is False
@@ -291,3 +291,14 @@ async def test_run_plan_presses_keys_that_stand_in_a_row():
     desktop = InRows("never", None)
     outcome = await PlanRun(desktop, sleep=instant)(calculator_plan(press(9, "7", "7"), press(10, "8", "78")))
     assert [number for number, _, _ in desktop.clicked] == [9, 10] and outcome.complete, outcome.text
+
+
+@pytest.mark.parametrize("line, head, pieces", [
+    ("9 button 7 | 10 button 8", "", [(9, "9 button 7"), (10, "10 button 8")]),
+    ("9 checkbox Rush | none | 10 button Yes | No", "", [(9, "9 checkbox Rush | none"), (10, "10 button Yes | No")]),
+    ("Row 1: Bob | (column unknown) 10 button Delete", "Row 1: ", [(10, "(column unknown) 10 button Delete")]),
+    ("Item [element 10]: container Bob | 11 button X", "", [(10, "Item [element 10]: container Bob"), (11, "11 button X")]),
+    ("Price | none", "", []),
+])
+def test_each_element_of_a_line_has_all_that_stands_from_there_to_the_next(line, head, pieces):
+    assert pieces_on(line) == (head, pieces)

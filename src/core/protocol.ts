@@ -140,6 +140,7 @@ type EventBody =
   | { type: "voice_number"; id: string; question: string; note: string }
   /** Voice could not pass on something the person said; the bar shows it for a few seconds. */
   | { type: "voice_alert"; text: string }
+  | { type: "voice_reply"; text: string }
   /** The bridge ends, since a run that was ended did not let go. What waited for it does not run by itself. */
   | { type: "helper_ended"; reason: string }
   /** The bridge asks the core for a ChatGPT token. The core answers it and passes it on to no page. */
@@ -152,12 +153,13 @@ export type SteerState = "taken" | "read" | "not_taken";
 const STEER_STATES: readonly SteerState[] = ["taken", "read", "not_taken"];
 
 /** What this overlay can show, sent with every request: it shows a confirm's picture, and allows none without it. */
-export type UiFeature = "confirm_picture" | "voice_number";
+export type UiFeature = "confirm_picture" | "voice_number" | "voice_reply";
 export const OVERLAY_UI: UiFeature[] = ["confirm_picture"];
 
 /**
  * `remote` on a start or drive: the id of the other agent's request it takes up. `retry_of`: the task a request tries
  * again, "" for a request that never became one. The core takes both off.
+ * The core alone adds `by_user` to a start or follow-up that the person typed or said here; it drops one that the page sends.
  */
 export type AgentCommand =
   | { type: "start"; task: string; text: string; mode: Mode; background?: boolean; ui: UiFeature[]; remote?: string; retry_of?: string }
@@ -257,6 +259,7 @@ const EVENT_FIELDS: Record<EventType, Record<string, FieldKind>> = {
   voice_queue: { text: "string", count: "number" },
   voice_number: { id: "string", question: "string", note: "string" },
   voice_alert: { text: "string" },
+  voice_reply: { text: "string" },
   helper_ended: { reason: "string" },
   model_access_wanted: { id: "string", refused: "number" },
 };

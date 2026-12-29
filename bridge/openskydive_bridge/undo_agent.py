@@ -21,12 +21,13 @@ from .agent_port import OnEvent
 from .authorizer import Authorizer
 from .code_loop import begin_run, reset_when_held
 from .driver import Driving, StepExecution, plain_failure, run_step
-from .element_labels import identity, tree_labels
+from .element_labels import NOT_READ, identity, tree_labels
 from .first_look import running_apps
 from .gate import _role_and_name
 from .messages import Message
 from .openjiuwen_shapes import AgentFailed
 from .plan_steps import app_handle
+from .read_ahead import aside
 from .restart import OPENING_LIST
 from .undo_log import MAX_READ, Field, UndoLog, Why, may_be_secret, own_lines, texts
 
@@ -203,8 +204,11 @@ class _Steps:
         others = _OTHER_WINDOW.findall(first)
         views = [first] + [await self._look(Message("step.look"), _only_at(mark) + f'{app}.read(view="tree", full=True, window={ref})')
                            for ref in others[:MAX_WINDOWS]]
+        shown = [(view, await aside(tree_labels, view)) for view in views]
+        if any(labels is NOT_READ for _, labels in shown):  # another field may be like this one
+            raise _NotDone
         windows = {number: _title(view) if len(others) <= MAX_WINDOWS else None
-                   for view in views for number, words in tree_labels(view).items()
+                   for view, labels in shown for number, words in labels.items()
                    if not may_be_secret(words) and {*map(identity, own_lines(words))} & {*field.identities}}
         said = await self._texts(field.app, windows, mark) if windows else {}
         found = [_Found(number, windows[number], text) for number, text in said.items() if number in windows]
@@ -221,7 +225,7 @@ class _Steps:
         same = found.window is not None and found.window == field.window
         title = Message("undo.title", field=name) if same or found.window is None else Message(
             "undo.question", field=name, window=_cut(found.window))
-        return await self._run(title, code, self.on_event, always_ask=not same)
+        return await self._run(title, code, self.on_event, always_ask=not same, as_said=True)
 
     async def _after(self, field: Field, number: int, mark: str) -> Ending:
         """What the typing came to, by the field's own text."""

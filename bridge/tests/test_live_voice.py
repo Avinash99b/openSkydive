@@ -93,7 +93,7 @@ class App:
     """The overlay's side: a session with cloud voice wired in, as __main__ wires it, with a fake model."""
 
     def __init__(self, agent=None, scope=EveryApp(), cap=5.0, idle=60.0, log=None, with_voice=True, spotter=None,
-                 backend=None, overlay=True, overlay_delay=0.0, **voice):
+                 backend=None, overlay=True, overlay_delay=0.0, driving=None, **voice):
         self.events = []
         self.overlay_tasks = []
         self.overlay_saw_holder = None
@@ -122,7 +122,7 @@ class App:
                 self.overlay_tasks.append(asyncio.get_running_loop().create_task(overlay_sends(event.fields)))
 
         self.session = Session(agent or FakeAgent([("Reading", "app.read()")] * 3, step_delay=SLOW), emit,
-                               scope=scope, live_voice=build if with_voice else None)
+                               scope=scope, live_voice=build if with_voice else None, driving=driving)
 
     @property
     def live(self):
@@ -437,6 +437,26 @@ def test_cost_prices_each_modality_and_the_undetailed_rest_as_text():
              "thoughtsTokenCount": 40}
     expected = (100 * 3.0 + 500 * 1.0 + 500 * 0.75 + 50 * 12.0 + (10 + 40) * 4.5) / 1e6
     assert live_gemini.cost_usd(usage) == pytest.approx(expected)
+
+
+@pytest.mark.parametrize("model, part", [("gemini-4-live", 1.0), ("gemini-live-1", 0.05)])
+@pytest.mark.parametrize("details, cached", [
+    ([], 400 * 0.75), ([{"modality": "AUDIO", "tokenCount": 100}, {"modality": "IMAGE", "tokenCount": 200}], 100 * 3.0 + 200 * 1.0 + 100 * 0.75)])
+def test_input_from_the_cache_costs_less_only_where_google_says_so(model, part, details, cached):
+    usage = {"promptTokenCount": 1000, "promptTokensDetails": [{"modality": "AUDIO", "tokenCount": 100}, {"modality": "IMAGE", "tokenCount": 200}],
+             "cachedContentTokenCount": 400, "cacheTokensDetails": details, "responseTokenCount": 10}
+    whole = 100 * 3.0 + 200 * 1.0 + 700 * 0.75
+    assert live_gemini.cost_usd(usage, model) == pytest.approx((whole - cached * (1 - part) + 10 * 4.5) / 1e6)
+
+
+@pytest.mark.parametrize("prompt, cached, expected", [
+    ({"TEXT": 1000}, {"TEXT": 2000}, 1000 * 0.75 * 0.05), ({"TEXT": 1000}, {"AUDIO": 500}, 1000 * 0.75),
+    ({"TEXT": 29000, "AUDIO": 1000}, {"AUDIO": 9000}, 29000 * 0.75 + 1000 * 3.0 * 0.05)])
+def test_the_cache_never_takes_more_off_than_what_was_sent_of_its_kind(prompt, cached, expected):
+    kinds = [[{"modality": k, "tokenCount": n} for k, n in counts.items()] for counts in (prompt, cached)]
+    usage = {"promptTokenCount": sum(prompt.values()), "promptTokensDetails": kinds[0],
+             "cachedContentTokenCount": sum(cached.values()), "cacheTokensDetails": kinds[1]}
+    assert live_gemini.cost_usd(usage, "gemini-live-1") == pytest.approx(expected / 1e6)
 
 
 # --- S1: the local detector holds the hands before any model hears a word --------------------------------

@@ -6,7 +6,7 @@ import pytest
 
 from openskydive_bridge import session as session_module
 from openskydive_bridge.fake_agent import FakeAgent
-from openskydive_bridge.preamble import with_preamble
+from openskydive_bridge.preamble import split_request, with_preamble
 from openskydive_bridge.protocol import Event, parse_command
 from openskydive_bridge.scope import EveryApp, OneApp
 from openskydive_bridge.session import Session
@@ -81,6 +81,8 @@ class Overlay:
 
 class Scripted:
     """An agent whose run is whatever each test needs it to be."""
+
+    judge = FakeAgent.judge  # a model that finds nothing hard to take back; without one Normal mode asks as Safe mode
 
     def __init__(self, *runs):
         self._runs = list(runs)
@@ -267,6 +269,34 @@ async def test_a_follow_up_continues_the_same_conversation_under_the_same_task()
         event("thinking"),
         event("done", summary="Finished all 1 steps", steps=1),
     ]
+
+
+class SeesFirst(Scripted):
+    """Keeps, for each run, whether the session called it the first task of its conversation."""
+
+    def __init__(self, *runs):
+        super().__init__(*runs)
+        self.first = []
+
+    async def run(self, query, conversation_id, on_event, authorize):
+        self.first.append(authorize.first_task)
+        return await super().run(query, conversation_id, on_event, authorize)
+
+
+async def test_only_the_task_that_starts_a_conversation_is_its_first():
+    agent = SeesFirst(plays(READ), plays(READ), plays(READ), plays(READ))
+    overlay = Overlay(agent)
+    await overlay.start(task="t1")
+    await overlay.until("done")
+    await overlay.send("follow_up", task="t1", text="Now email it")
+    await overlay.until("done", 2)
+    await overlay.start(task="t2")
+    await overlay.until("done", 3)
+    # The bridge started anew: it knows nothing of the task, which is still not the first.
+    await overlay.send("follow_up", task="t9", text="Now email it",
+                       previous_request="Export this report", previous_summary="Saved")
+    await overlay.until("done", 4)
+    assert agent.first == [True, False, True, False]
 
 
 async def test_separate_tasks_are_separate_conversations():
@@ -912,6 +942,33 @@ async def test_private_mode_runs_and_shows_only_the_steps_that_keep_to_the_share
     assert overlay.of("done")[0].fields["summary"] == "Finished 1 of 3 steps"
 
 
+@pytest.mark.parametrize("mode", ["act", "dry", "guide"])
+async def test_wait_instructions_follow_the_session_scope(mode: str) -> None:
+    example = "app.read(view='tree', until_text='Ready', timeout_ms=2000)"
+    assert MAIL.refusal(f'app = computer.app("Mail")\n{example}') is None
+    assert MAIL.refusal("import time\ntime.sleep(2)") is not None
+    for scope in (EveryApp(), MAIL):
+        agent = Scripted(plays())
+        overlay = Overlay(agent, scope=scope)
+        await overlay.start(mode=mode)
+        await overlay.until("done")
+        query = agent.conversations[0][0]
+        assert (example in query) == (scope == MAIL)
+        assert ("import time before time.sleep" in query) == (scope != MAIL)
+        parts = split_request(mode, query)
+        assert parts is not None and parts[2] == "Export this report"
+
+
+async def test_private_preamble_preserves_quoted_instructions_in_the_task() -> None:
+    quoted = acting("Wait here")
+    agent = Scripted(plays())
+    overlay = Overlay(agent, scope=MAIL)
+    await overlay.send("start", task="t1", text=quoted, mode="act")
+    await overlay.until("done")
+    parts = split_request("act", agent.conversations[0][0])
+    assert parts is not None and parts[2] == quoted
+
+
 async def test_private_mode_tells_the_model_which_app_it_may_use_on_every_turn():
     agent = Scripted(plays(), plays())
     overlay = Overlay(agent, scope=MAIL)
@@ -919,9 +976,10 @@ async def test_private_mode_tells_the_model_which_app_it_may_use_on_every_turn()
     await overlay.until("done")
     await overlay.send("follow_up", task="t1", text="Now reply")
     await overlay.until("done", 2)
-    assert [query for query, _ in agent.conversations] == [
-        MAIL.instructions(acting("Export this report")), MAIL.instructions(acting("Now reply")),
-    ]
+    for (query, _), task in zip(agent.conversations, ["Export this report", "Now reply"], strict=True):
+        parts = split_request("act", query)
+        assert parts is not None and parts[0] == MAIL.instructions("") and parts[2] == task
+        assert "import time before time.sleep" not in query
 
 
 def asks(*calls, into):
@@ -1188,16 +1246,18 @@ async def test_clicking_and_typing_in_one_step_may_run():
     assert fronts == [USER_APP]
 
 
-async def test_the_question_before_typing_names_the_app_the_keys_go_to():
+@pytest.mark.parametrize("step, expected", (
+    (TYPE, "Take over your mouse and keyboard to type the name? The keys go to Contacts, the app in front now."),
+    (("Fill in the name", "computer.click(target=p)\ncomputer.type_text('Ann')"), "Take over your mouse and keyboard to fill in the name?"),
+))
+async def test_the_question_before_typing_names_the_app_the_keys_go_to(step, expected):
     foreground, fronts = FakeForeground(), []
-    overlay = Overlay(Scripted(noting_fronts(foreground, TAKE_OVER, TYPE, fronts=fronts)), foreground=foreground)
+    overlay = Overlay(Scripted(noting_fronts(foreground, TAKE_OVER, step, fronts=fronts)), foreground=foreground)
     await overlay.start()
     await overlay.until("confirm")
     await overlay.send("answer", task="t1", id="c1", allow=True)
     await overlay.until("confirm", count=2)
-    assert overlay.of("confirm")[1].fields["question"] == (
-        "Take over your mouse and keyboard to type the name? The keys go to Contacts, the app in front now."
-    )
+    assert overlay.of("confirm")[1].fields["question"] == expected
     await overlay.send("answer", task="t1", id="c2", allow=True)
     await overlay.until("done")
 

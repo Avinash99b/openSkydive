@@ -132,6 +132,17 @@ Every change to cloud voice is checked against this rule.
   when the change is taken: the bar says so, and "继续" or Resume goes on. No other word list reads what you mean.
 - **A stop is a pause.** "取消", "不做了", "stop the task": the ear's stop pauses the task, as the hard pause does. The
   task ends only on an exit said while it is paused (the ear's stop, your words quoted), or the overlay's button.
+- **Closing something is not a stop.** "把计算器关掉" or "quit Notepad" closes that window at once, whether a task runs, is
+  paused or none is there, and neither ends nor queues anything. It does so only when the ear says closing is all you
+  asked, your whole sentence is such an order, and exactly one open window of one running app has that name; every other
+  sentence goes the usual way ("别关计算器" closes nothing, "把计算器关了，然后别做了" pauses the task). The computer looks the name up
+  itself: no list of apps is sent. The name may be in the other language ("close the calculator" where the app is called
+  计算器): when no app has the word you said, the ear's English or Chinese name for it counts, for an app with one window. On Windows "关闭下载文件夹" or "close the Downloads window" closes that folder the same way,
+  when exactly one File Explorer window shows it and no app has the name; a window with more tabs goes to the task's model.
+  A running task waits meanwhile, its step under way gets 1.5 seconds to end, its model is told that you closed a window (not which), and it goes on by itself; a paused one stays paused. Where the app may
+  be asking whether to save, the task stays paused and the answer is yours. Pause, Stop, Private mode, or speaking again
+  before the window is asked to close calls it off. With Ask before every action on, or outside Act mode, the task's
+  model gets the request instead. Not on Linux. On macOS "quit" goes to the model too: closing a window does not quit an app.
 - **Going on and answering a card are the ear's.** "继续" (or "好了，没问题了，你继续做吧") goes on only by the ear's resume
   with your words quoted, and only from a pause voice made. With Approve confirmations by voice on, "批准粘贴", "同意粘贴",
   "嗯，可以" answer the card yes and "跳过" no: the ear's answer, quoting your whole sentence, which is not a question. A
@@ -201,14 +212,27 @@ Every change to cloud voice is checked against this rule.
   `intent` for a request can also name an app to open and say whether opening it is the whole request. The bridge
   opens it only when your words have that app's whole name (in upper or lower case) and it is closed; then it opens and reads it through the same checks as the agent's own calls
   (asking first, pause and stop, Private mode, which refuses any app but the shared one). "Open Calculator" alone then
-  ends with "Opened Calculator." and no model call; a follow-up is told what was done. With no app named, a name two
+  ends with "Opened Calculator." and no model call; a follow-up is told what was done. When the ear quotes only part of the
+  sentence, the agent goes on after the opening, for the rest of it not to be lost. With no app named, a name two
   apps share, or an app already running, the task goes to the agent as before.
   Listing the apps, opening and the first read may take 8 s together, without the time you take for a pause or a
   question. After that the bridge cuts the read, resets the driver's session and asks the agent, which is told that the
   app may still be opening; the bridge does not open it again.
+  On Windows the ear can also pick one of 36 places from a fixed list: This PC, the Recycle Bin, your own folders (Downloads,
+  Documents and others) and pages of Windows Settings (Wi-Fi, Bluetooth, display and others). "打开下载文件夹" or "open the
+  Wi-Fi settings" alone then ends with no model call. A folder that a window already shows is not opened a second time.
+  It needs the driver patch 0072.
   When looking up the closed app fails, the running apps are listed once more without it, and nothing is opened or
   read before the agent is asked. Each
   listing may take 5 s, so two slow ones can pass the 8 s; then nothing is read before the agent is asked.
+  A task that you type, that another program hands over with `run_task`, or for which the voice model names no app,
+  opens an app this way only when the whole of it is the command to open that app ("打开计算器", "open Calculator"). With
+  any more words the agent is asked first. On Windows such a command opens the same 36 places by their English or Chinese
+  name, with the word for what they are: "打开下载文件夹", "打开 Wi-Fi 设置". "打开蓝牙" goes to the agent, as it may ask to turn
+  it on. A name that something else may have too opens this way only as the first task of a conversation: the Recycle Bin,
+  your home, Documents, Pictures, Music and Videos folders, and the Settings pages that other apps have as well (accounts,
+  display, privacy, notifications and others). Later "打开账户设置" may mean the app you work in, and "打开图片文件夹" a folder in
+  the one that is open.
   The classic agent and the live brains never open. How an app is known to
   be closed: on macOS by its system identity, and nothing is opened while a window app runs without one. On Linux by
   the programs that run (their files, names and the menu entry they were started from) and the windows' own names; an
@@ -415,19 +439,22 @@ desktop agent still uses its own model and sharing settings.
   everything the bridge sends or logs.
 - The `live` extra: `pip install -e "bridge[live]"` (`websockets`, `httpx`, and `python-socks` for a SOCKS proxy). Gemini, Qwen and
   OpenAI Realtime connect through the proxy set on the computer, SOCKS first, then HTTPS.
-- Local ASR + Chat (`voice_provider` `asr-chat`, opt-in): requires `OPENSKYDIVE_LIVE_BACKEND=asr-chat`,
-  `OPENSKYDIVE_LIVE_CHAT_API_BASE` (`https://` for remote servers, or `http://` for loopback hosts like Ollama/vLLM),
-  `OPENSKYDIVE_LIVE_CHAT_API_KEY` (required for remote servers; scrubbed from logs), and optionally
-  `OPENSKYDIVE_LIVE_CHAT_MODEL` (default `deepseek-flash`) and `OPENSKYDIVE_LIVE_CHAT_VISION=0` to disable frames
-  (for a model that takes no pictures).
+- Local ASR + Chat (`voice_provider` `asr-chat`, opt-in) uses the saved chat address and model.
+  The system keychain keeps a separate chat key for each address. Changing servers never copies a key.
+  With no saved address, set `OPENSKYDIVE_LIVE_BACKEND=asr-chat`, `OPENSKYDIVE_LIVE_CHAT_API_BASE`,
+  `OPENSKYDIVE_LIVE_CHAT_MODEL` and, for a remote server, `OPENSKYDIVE_LIVE_CHAT_API_KEY` before launch.
+  Only `api.deepseek.com` has a default model (`deepseek-flash`). Use HTTPS for remote servers.
+  HTTP also works on loopback. Set `OPENSKYDIVE_LIVE_CHAT_VISION=0` to disable frames.
   Audio stays on this machine via the X-ASR model already required below; the transcript goes to
   `/chat/completions`, with what [privacy.md](privacy.md) lists. It is picked in **Settings → Voice** and turned on
-  with the microphone; left on, it starts with the bar. What the model writes is neither shown nor spoken, so a
-  question gets no answer. Steps are approved by clicking, whatever the setting for voice approvals: its transcript
-  and the local check come from the same recognizer, so one cannot catch the other's mistake. For the same reason a
-  misheard "continue", or "yes" to a number read back, is not caught. A reply may take 20 s.
+  with the microphone. If you leave it on, it starts with the bar. The panel displays the latest answer as plain text under
+  Local ASR + Chat. The server must include the answer with a question or chat intent in the same reply. Replies over 4,096 characters end with an ellipsis. The reply clears when you start
+  speaking again, close the panel, turn voice off or switch to Private mode. Only a click can approve a step.
+  The same recognizer transcribes speech and checks the words locally. It can miss a mistake in "continue"
+  or "yes" to a number read back. A reply may take 20 s.
 - Gemini speaks when you ask it a question and no task runs, when it asks you something back (which one you meant, or, with one session for the voice and the actions, whether it heard a number right), when a step needs
   your OK, and when a task ends with a result. After an [instant command](using.md) whose shortcut was sent it says nothing, also when it could not check what the shortcut did: you see that. It says so when the command failed or did not run. GPT Realtime speaks only to answer a question and to ask which one you meant.
+  Local time, date, arithmetic and conversion results appear in the panel. The bridge sends no speech request for those results. Cloud voice still receives your spoken input when enabled.
   If the model ends its reply without saying "which one?", the bar shows the question. To small talk, and next to their calls, they say nothing you hear; the run log keeps only how long that was. The answer
   comes from what the model knows: it does not look at your screen, and it can start nothing. Whether you asked it or somebody else in
   the room is the model's judgement. A question said while a task runs pauses the task, as before, and is not answered.
@@ -470,16 +497,20 @@ desktop agent still uses its own model and sharing settings.
   What it does not fix: four of the five synthetic Chinese voices are heard as "嗯哼" or "嗯嗯" on GPT Realtime with
   中文 picked (as kana on Automatic), and one voice still gets "繼續" on OpenRouter. The script is right more often,
   but a word can still be wrong. Gemini and Qwen made none of these mistakes, with or without a language.
-- `OPENSKYDIVE_LIVE_MODEL` picks the model; the default is `gemini-4-live`, and the only one with known prices: another
-  model is refused, since its spend could not be held to the cap.
+- `OPENSKYDIVE_LIVE_MODEL` picks the model: `gemini-4-live`, the default, or `gemini-live-1` (tried with a real key
+  on one short made-up task, not with a voice).
+  Google lists the same prices for both, and takes 95% off input that `gemini-live-1` reads from its cache. Any other model is
+  refused, since its spend could not be held to the cap. The variable counts only when the app itself (or a bridge you run
+  on its own) is started with it.
 - `OPENSKYDIVE_GEMINI_URL` names another server that speaks the Gemini Live protocol, such as a gateway of yours:
   `wss://`, or `ws://` on this computer. It is given the key. Unset, Google's own server is used.
   The app does not look this variable up in your login shell, as it does the key: it counts only when the app itself (or a
   bridge you run on its own) is started with it. **Test connection** and the connection tests in **Check setup** use it too, but do not say which server answered.
-- `OPENSKYDIVE_LIVE_REOPEN_AT` (20000 to 100000, default 100000; a value that is no number is the default) counts only when
+- `OPENSKYDIVE_LIVE_REOPEN_AT` (20000 to 100000, default 50000; a value that is no number is the default) counts only when
   the app is started with it, too. It is the context in tokens past which a streaming task goes
-  on in a new conversation, from a record of its steps, with earlier results only in short. Each reply is billed for the whole
-  conversation, but each new one adds a note and the record: a value too low for the windows of a task costs more, not less.
+  on in a new conversation, from a record of its steps, with earlier results only in short. One that begins long goes on for
+  15000 tokens more, up to 100000. Each reply is billed for the whole conversation, but each new one begins with the
+  record: a value too low for the windows of a task costs more, not less.
 - Required in the app, for short commands on this machine: the `local-words` extra (`sherpa-onnx`, `numpy`) and the X-ASR
   160 ms Chinese and English streaming model (open weights, Apache-2.0) in
   `~/.cache/openskydive/voice/sherpa-onnx-x-asr-160ms-streaming-zipformer-transducer-zh-en-int8-2026-06-05/`, or a
@@ -594,9 +625,12 @@ desktop agent still uses its own model and sharing settings.
   sends), is its echo when what was heard of it, by the ear or by this computer's spotter, is a stretch of what
   the app just said (its last two replies' own transcript, ignoring case, spaces, punctuation and traditional or
   simplified characters). A reply that was never played, or that began after your sentence, is no echo; one that was
-  played counts whole, also when you cut it. Gemini sends a reply's text in no fixed order, so text that comes for a
-  sentence begun that close to the app's voice counts as played. From 4 characters on, up to a third of them may be
-  misheard, never 3 in a row; shorter speech must be the app's words exactly. Echo may cut the audio, but it answers no question and no card, starts or changes no task,
+  played counts whole, also when you cut it. For a request or a change, a reply that ended more than 0.5 s before your
+  sentence is no echo either. That end is an estimate, so an answer to a question, "continue", an exit and taking back
+  what waits are still compared with both replies: said over the app's voice in the words of either, they do not count.
+  Gemini sends a reply's text in no fixed order, so text that comes for a sentence begun that close to the app's voice
+  counts as played. From 4 characters on, up to a third of them may be misheard, never 3 in a row; shorter speech must be the
+  app's words exactly. Echo may cut the audio, but it answers no question and no card, starts or changes no task,
   joins no request, drops no queued one, does not go on or exit; the task stays paused and the bar asks you to say it
   again. Anything else is your own speech, said over the app's voice or not: a quick "红色那个" to "哪一个？", or a
   new request while it talks, is handled at once (the user's decision, 2026-12-22). A pause ("停") always pauses. If

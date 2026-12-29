@@ -47,19 +47,14 @@ def test_the_real_front_app_reads_the_same_as_the_three_call_way():
     assert MacForeground().front() == before
 
 
-def test_an_app_is_brought_back_by_opening_its_bundle(monkeypatch):
+def test_an_app_is_brought_back_by_its_bundle(monkeypatch):
     answers = {("find", "pid=4242"): "ASN:0x0-0x1a01a-\"Notes\":\n",
                ("info", "-only", "bundlepath", 'ASN:0x0-0x1a01a-"Notes":'): '"LSBundlePath"="/System/Applications/Notes.app"\n'}
     monkeypatch.setattr(foreground, "_lsappinfo", lambda *args: answers[args])
-    opened = []
-
-    def run(command, **kwargs):
-        opened.append(command)
-        return foreground.subprocess.CompletedProcess(command, 0)
-
-    monkeypatch.setattr(foreground.subprocess, "run", run)
+    brought = []
+    monkeypatch.setattr(foreground.mac_activation, "bring_back", brought.append)
     assert MacForeground().bring_back(4242)
-    assert opened == [["/usr/bin/open", "-a", "/System/Applications/Notes.app"]]
+    assert brought == ["/System/Applications/Notes.app"]
 
 
 def test_an_app_that_has_quit_is_not_brought_back(monkeypatch):
@@ -318,13 +313,11 @@ def test_name_and_bundle_path_are_read_from_the_macos_27_record(monkeypatch, nam
                ("info", "-only", "name", asn): _record_27(name, "ASN:0x0-0xcbecbe:", "", "", None),
                ("info", "-only", "bundlepath", asn): _record_27("", "ASN:0x0-0xcbecbe:", "", path, None)}
     monkeypatch.setattr(foreground, "_lsappinfo", lambda *args: answers[args])
-    opened = []
-    monkeypatch.setattr(foreground.subprocess, "run",
-                        lambda command, **kwargs: opened.append((command, kwargs["capture_output"]))
-                        or foreground.subprocess.CompletedProcess(command, 0))
+    brought = []
+    monkeypatch.setattr(foreground.mac_activation, "bring_back", brought.append)
     assert MacForeground().name(64569) == name
     assert MacForeground().bring_back(64569) is True
-    assert opened == [(["/usr/bin/open", "-a", path], True)]  # open's output never reaches the bridge's stdout
+    assert brought == [path]
 
 
 @pytest.mark.skipif(foreground.sys.platform != "darwin", reason="Launch Services is macOS only")
@@ -379,3 +372,29 @@ def test_nothing_tells_on_wayland_without_the_apps_process_or_on_a_mac(monkeypat
     monkeypatch.setattr(foreground, "front_reader", lambda system: lambda: 4242)
     assert foreground.bar_in_front_reader(lambda: None, "linux") is None
     assert foreground.bar_in_front_reader(lambda: 4242, "darwin") is None
+
+
+@pytest.mark.parametrize("name,window,expected", [
+    ("chrome", 0x1A2B, ("chrome", "4242:6699")), ("chrome", 12, None), ("openSkydive", 0x1A2B, None),
+    ("", 0x1A2B, None), ("chrome", 0, None)])
+def test_shortcut_reads_the_same_window_before_and_after_the_executable_name(monkeypatch, name, window, expected):
+    user = User32(pids={0x1A2B: 4242, 12: 4242})
+
+    def program(show, handle):
+        assert handle == 0x1A2B
+        user.window = window
+        return name
+
+    monkeypatch.setattr(foreground, "_user32", lambda: user)
+    monkeypatch.setattr(foreground, "_kernel32", object)
+    monkeypatch.setattr(foreground, "_declare_show", lambda user, kernel: None)
+    monkeypatch.setattr(foreground.WindowsShow, "_program", program)
+    assert foreground.shortcut_window() == expected
+
+
+@pytest.mark.parametrize("library", ["_user32", "_kernel32"])
+def test_shortcut_reads_nothing_without_both_windows_libraries(monkeypatch, library):
+    monkeypatch.setattr(foreground, "_user32", object)
+    monkeypatch.setattr(foreground, "_kernel32", object)
+    monkeypatch.setattr(foreground, library, lambda: None)
+    assert foreground.shortcut_window() is None

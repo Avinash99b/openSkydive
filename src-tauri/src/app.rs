@@ -105,6 +105,7 @@ struct Core {
     /// Step id to the client that sent the step, until the bridge answers it.
     pending_steps: Mutex<HashMap<String, Reply>>,
     mcp_file: PathBuf,
+    timers_file: String,
     /// Where the bar was last put and the scale of that screen, so an unchanged size never touches the window.
     placed: Mutex<Option<(Placement, f64)>>,
     told_room: Mutex<ToldRoom>,
@@ -201,6 +202,15 @@ fn configured_task_key(settings: &Settings) -> Option<&'static str> {
     key_variable(&settings.model.provider)
 }
 
+fn schedule_path(data: &std::path::Path) -> Option<String> {
+    std::path::absolute(data.join("timers.json")).ok()?.into_os_string().into_string().ok()
+}
+
+fn desktop_environment(invocation: &mut Invocation, timers: &str) {
+    invocation.env.push(("OPENSKYDIVE_BAR".into(), "1".into()));
+    invocation.env.push(("OPENSKYDIVE_TIMERS_FILE".into(), timers.into()));
+}
+
 fn bridge_invocation(app: &AppHandle) -> Invocation {
     let settings = app.state::<Core>().in_force.get();
     let dir = bridge_dir(app.path().resource_dir().ok());
@@ -215,7 +225,7 @@ fn bridge_invocation(app: &AppHandle) -> Invocation {
     for name in task_key.into_iter().chain(preview.then_some("OPENAI_API_KEY")) {
         invocation.env.extend(server_vault(&settings, None).given(name));
     }
-    invocation.env.push(("OPENSKYDIVE_BAR".into(), "1".into()));
+    desktop_environment(&mut invocation, &app.state::<Core>().timers_file);
     invocation.env.extend(settings.address_env(&login_env::lookup));
     invocation.env.extend(crate::brain::credentials(&settings, &key_lookup(&login_env::lookup, &SystemVault)));
     invocation.env.extend(voice_setup::credentials(&settings, &login_env::lookup, &SystemVault));
@@ -263,7 +273,7 @@ fn window(app: &AppHandle, label: &str) -> Option<WebviewWindow> {
 
 /// A monitor's work area in logical pixels. On macOS and Linux those are the desktop's coordinates too; on Windows the
 /// desktop counts in physical pixels.
-fn logical_work_area(monitor: &tauri::Monitor) -> Area {
+pub(crate) fn logical_work_area(monitor: &tauri::Monitor) -> Area {
     let scale = monitor.scale_factor();
     let rect = monitor.work_area();
     Area {
@@ -309,11 +319,12 @@ fn cover_screen(win: &Window) {
 // ---- commands -------------------------------------------------------------
 
 #[tauri::command]
-fn send_command(app: AppHandle, core: tauri::State<'_, Core>, line: String) {
+fn send_command(app: AppHandle, core: tauri::State<'_, Core>, line: String, from_bar: Option<bool>) {
     // Only the core answers an area agreement, and a new instruction ends one. A task another agent asked for is
     // started by the overlay while that agent's request waits, and gets no agreement. It is that agent's task only
     // when the overlay's start names the waiting request's id, and the person's when it names none. A start that
     // names a request no longer waited for is neither: it is not made, and the overlay hears so.
+    let retried = remote::take_field(line.clone(), "retry_of").1.is_some();
     let Some(line) = line_from_page(line, core.in_force.is_private(&core.store.load()), &core.history) else { return };
     if line.contains("set_live_voice") {
         if let Ok(value) = serde_json::from_str::<serde_json::Value>(&line) {
@@ -350,6 +361,17 @@ fn send_command(app: AppHandle, core: tauri::State<'_, Core>, line: String) {
     }
     let language = crate::language::for_request(command.remote.is_some(), core.store.load().language);
     let line = crate::language::with_language(with_app_notes(&core, command.line), language);
+    let line = remote::with_by_user(line, command.remote.is_none() && !retried);
+    #[cfg(not(target_os = "linux"))]
+    let _ = from_bar;
+    #[cfg(target_os = "linux")]
+    let line = crate::focus::linux::for_request(
+        line,
+        from_bar,
+        command.remote.is_some(),
+        || bar_focused(&app),
+        crate::focus::linux::transfer,
+    );
     let _ = core.commands.lock().unwrap().send(line);
     if let Some((task, (reply, stays))) = command.remote {
         reply.send(&serde_json::json!({ "type": "accepted", "task": task }).to_string());
@@ -523,7 +545,7 @@ fn move_bar(bar: &WebviewWindow, core: &Core, next: Placement, area: Area) {
 
 /// Where a window goes for a point of `area`. Tauri turns a logical position into pixels by the scale of the screen the
 /// window comes from, so on Windows it gets physical ones.
-fn desktop_position(area: Area, x: f64, y: f64) -> tauri::Position {
+pub(crate) fn desktop_position(area: Area, x: f64, y: f64) -> tauri::Position {
     let (x, y) = area.on_desktop(x, y);
     if cfg!(windows) {
         PhysicalPosition::new(x, y).into()
@@ -720,8 +742,25 @@ fn take_focus(app: AppHandle, core: tauri::State<'_, Core>) {
     }
 }
 
+#[cfg(target_os = "linux")]
+fn bar_focused(app: &AppHandle) -> bool {
+    window(app, BAR).and_then(|bar| bar.is_focused().ok()).unwrap_or_default()
+}
+
 #[tauri::command]
-fn return_focus(core: tauri::State<'_, Core>) {
+fn return_focus(app: AppHandle, core: tauri::State<'_, Core>) {
+    #[cfg(target_os = "linux")]
+    if bar_focused(&app) {
+        restore_focus(&core);
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = app;
+        restore_focus(&core);
+    }
+}
+
+fn restore_focus(core: &Core) {
     if !core.focus.lock().unwrap().restore() {
         eprintln!("openSkydive: the system did not give the keyboard back to the app you were in");
     }
@@ -1472,6 +1511,7 @@ async fn recheck_keys(app: AppHandle) -> Result<(), String> {
     let changed = tauri::async_runtime::spawn_blocking(|| {
         let mut names: Vec<&str> = PROVIDERS.iter().filter_map(|provider| provider.key_variable.as_deref()).collect();
         names.push(ADDRESS_VARIABLE);
+        names.extend(crate::voice_chat::VARIABLES);
         names.extend(crate::brain::NEEDS);
         login_env::recheck(&names)
     })
@@ -1506,10 +1546,10 @@ fn store_key(app: AppHandle, core: tauri::State<'_, Core>, variable: String, key
 /// Whether cloud voice can use this provider's key. Async, so a slow login shell never holds up the main thread.
 #[tauri::command]
 async fn voice_key(app: AppHandle, source: VoiceSource, again: bool) -> voice_setup::VoiceKey {
-    if again {
-        ask_for_voice_keys(source);
-    }
     let settings = app.state::<Core>().store.load();
+    if again {
+        ask_for_voice_keys(source, &settings);
+    }
     voice_setup::key(source, &settings, &login_env::lookup, &SystemVault)
 }
 
@@ -1709,21 +1749,43 @@ fn session_line(name: &'static str, about: impl Fn(Said) -> Said, opened: Option
 }
 
 /// The person wants to talk with this voice now, so macOS may ask once more about a key that they refused.
-fn ask_for_voice_keys(source: VoiceSource) {
+fn ask_for_voice_keys(source: VoiceSource, settings: &Settings) {
+    if source == VoiceSource::AsrChat {
+        if let Some(address) = &settings.voice_chat_address {
+            KEYCHAIN.ask_again(&crate::voice_chat::entry(address));
+        }
+        return;
+    }
     voice_setup::needs(source).iter().for_each(|name| KEYCHAIN.ask_again(name));
 }
 
 /// Opens one session with the voice in use and closes it. Rejects with why none opened.
 #[tauri::command]
 async fn check_voice(app: AppHandle, source: VoiceSource) -> Result<(), Said> {
-    ask_for_voice_keys(source);
     let settings = app.state::<Core>().store.load();
+    ask_for_voice_keys(source, &settings);
     let dir = bridge_dir(app.path().resource_dir().ok());
     tauri::async_runtime::spawn_blocking(move || {
         voice_setup::check_connection(&dir, source, &settings, &login_env::lookup, &SystemVault)
     })
     .await
     .map_err(|error| error.to_string())?
+}
+
+/// Editing a server must not pick a voice or undo a stop.
+#[tauri::command]
+fn save_voice_chat(app: AppHandle, core: tauri::State<'_, Core>, address: String, model: String, key: String) -> Result<(), Said> {
+    let before = core.store.load();
+    let mut settings = before.clone();
+    crate::voice_chat::save(&mut settings, &address, &model, &key, &SystemVault)?;
+    let replace_key = !key.trim().is_empty() && settings.voice_source == Some(VoiceSource::AsrChat)
+        && !before.restarts_bridge(&settings);
+    keep_settings(app.clone(), core, settings)?;
+    if replace_key {
+        app.state::<Core>().agent.restart();
+        start_bridge(&app);
+    }
+    Ok(())
 }
 
 /// Keeps the workspace Qwen is reached in, for its voice and for tasks.
@@ -1748,8 +1810,10 @@ fn voice_busy(core: tauri::State<'_, Core>) -> bool {
 /// Keeps where the person left cloud voice's switch, for the next time they open the bar: on with `source`, or off.
 #[tauri::command]
 fn keep_voice_on(app: AppHandle, core: tauri::State<'_, Core>, source: Option<VoiceSource>) -> Result<(), Said> {
-    source.into_iter().for_each(ask_for_voice_keys);
     let settings = core.store.load().with_voice_on(source)?;
+    if let Some(source) = source {
+        ask_for_voice_keys(source, &settings);
+    }
     keep_settings(app, core, settings)
 }
 
@@ -2110,6 +2174,16 @@ fn build_mascot_menu(app: &AppHandle) -> tauri::Result<()> {
         }
     });
     Ok(())
+}
+
+fn build_desktop(app: &AppHandle, timers: Option<String>) -> tauri::Result<()> {
+    build_overlay_windows(app)?;
+    if let Some(path) = timers {
+        crate::alarm_window::start(app, PathBuf::from(path))?;
+    } else {
+        eprintln!("openSkydive: timers are unavailable because the profile path cannot be passed to the bridge");
+    }
+    build_tray(app)
 }
 
 fn build_overlay_windows(app: &AppHandle) -> tauri::Result<()> {
@@ -2943,6 +3017,7 @@ pub fn run() {
             store.move_work_in_background();
             store.note_unnamed_entry(&login_env::lookup);
             let in_force = InForce::new(store.load());
+            let timers = schedule_path(&data);
             app.manage(Core {
                 agent,
                 commands: Mutex::new(commands),
@@ -2982,13 +3057,13 @@ pub fn run() {
                 installer: Installer::default(),
                 ready_update: Mutex::new(None),
                 update_nudge: nudge,
+                timers_file: timers.clone().unwrap_or_default(),
                 mcp_file: std::env::var_os("OPENSKYDIVE_MCP_FILE")
                     .map(PathBuf::from)
                     .unwrap_or(data.join("mcp.json")),
                 marks: Mutex::new(Marks::default()),
             });
-            build_overlay_windows(&handle)?;
-            build_tray(&handle)?;
+            build_desktop(&handle, timers)?;
             let settings = handle.state::<Core>().store.load();
             bind_shortcuts(&handle, &settings);
             set_remote(&handle, settings.mcp_enabled);
@@ -3061,6 +3136,7 @@ pub fn run() {
             setup_gaps,
             use_demo_model,
             save_qwen_workspace,
+            save_voice_chat,
             set_voice_busy,
             voice_busy,
             voice_in_use,
@@ -3089,6 +3165,8 @@ pub fn run() {
             crate::voice::voice_status,
             crate::voice::voice_start,
             crate::voice::voice_stop,
+            crate::alarm_window::ringing,
+            crate::alarm_window::answer_alarm,
         ])
         .build(context)
         .expect("openSkydive failed to start")
@@ -3204,6 +3282,45 @@ mod tests {
     }
 
     #[test]
+    fn desktop_schedule_is_absolute_when_the_bridge_changes_directory() {
+        let path = schedule_path(std::path::Path::new("profile")).unwrap();
+        let mut invocation = invocation_for(&Settings::default(), std::path::Path::new("bridge"), false, false);
+        desktop_environment(&mut invocation, &path);
+        let variable = invocation.env.iter().find(|(k, _)| k == "OPENSKYDIVE_TIMERS_FILE").unwrap();
+        assert_eq!(invocation.cwd.join(&variable.1), std::env::current_dir().unwrap().join("profile/timers.json"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn desktop_schedule_disables_timers_for_an_unrepresentable_folder() {
+        use std::os::unix::ffi::OsStrExt;
+        let home = std::path::Path::new(std::ffi::OsStr::from_bytes(b"/profile/\xff"));
+        assert!(schedule_path(home).is_none());
+    }
+
+    #[test]
+    fn desktop_schedule_and_bridge_share_the_local_data_folder() {
+        let home = tempfile::tempdir().unwrap();
+        let data = home.path().join("我的 timers");
+        std::fs::create_dir(&data).unwrap();
+        let path = data.join("timers.json");
+        let mut invocation = invocation_for(&Settings::default(), home.path(), false, false);
+        desktop_environment(&mut invocation, path.to_str().unwrap());
+        let variable = |key: &str| invocation.env.iter().find(|(k, _)| k == key).unwrap().1.clone();
+        assert_eq!(variable("OPENSKYDIVE_BAR"), "1");
+        let bridge = PathBuf::from(variable("OPENSKYDIVE_TIMERS_FILE"));
+        assert_eq!(bridge, path);
+        std::fs::write(&bridge, r#"{"version":1,"timers":[{"id":"a","kind":"timer","due":1}]}"#).unwrap();
+        let mut alarm = crate::timers::display::Alarm::new(path);
+        assert!(alarm.look(&crate::timers::Now::read().unwrap()));
+        let shown = serde_json::to_value(alarm.shown()).unwrap();
+        assert_eq!(shown["rings"][0]["late"], true);
+        assert_eq!(shown["rings"][0]["id"], "a");
+        alarm.answer(crate::timers::display::Answer::Stop, 1, &crate::timers::Now::read().unwrap()).unwrap();
+        assert!(!bridge.exists());
+    }
+
+    #[test]
     fn choosing_demo_starts_the_bridge_with_fake_and_no_key_variable() {
         let settings = Settings {
             model: crate::model_ref::ModelRef::demo(),
@@ -3215,6 +3332,14 @@ mod tests {
             .env
             .contains(&("OPENSKYDIVE_PROVIDER".to_string(), "demo".to_string())));
         assert_eq!(key_variable(&settings.model.provider), None);
+    }
+
+    #[test]
+    fn normal_mode_is_the_default_and_safe_mode_asks() {
+        let args = |settings: &Settings| invocation_for(settings, std::path::Path::new("/bridge"), false, false).args;
+        assert!(args(&Settings::default()).iter().any(|arg| arg == "--no-confirm"));
+        let safe = Settings { confirm_risky: true, ..Settings::default() };
+        assert!(!args(&safe).iter().any(|arg| arg == "--no-confirm"));
     }
 
     #[test]

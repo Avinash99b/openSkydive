@@ -137,7 +137,9 @@ def _answered(python: str, answer: Future, keep: Mapping[str, list[str]] | None 
 def _ask(python: str) -> Mapping[str, list[str]]:
     wanted = [("computer_use_mcp", marker) for marker, _ in REQUIRED.values()]
     wanted += [("computer_use", ELEMENT_BASELINE[0]), ("computer_use", CLOSED_APPS[0]),
-               ("computer_use", AGREED_PASTE[0]), ("computer_use", SOURCE)]
+               ("computer_use", AGREED_PASTE[0]), ("computer_use", ASK_FIRST[0]), ("computer_use", READ_WITHIN[0]),
+               ("computer_use", BRING_FORWARD[0]), ("computer_use", FRONT_KEYS[0]),
+               ("computer_use", LINUX_CLASSES[0]), ("computer_use", SOURCE)]
     try:
         found = json.loads(_run(python, _ASK_FILES, json.dumps(wanted)))
         names = [PREFIX, *(f"{package}/{marker}" for package, marker in wanted)]
@@ -193,9 +195,12 @@ def _revision(path: Path) -> int:
 # the driver's engine package (``computer_use``), and the lowest revision the bridge's marks fit.
 ELEMENT_BASELINE = ("session/element_baseline.py", 1)
 ELEMENT_BASELINE_ENV = {"COMPUTER_USE_ELEMENT_BASELINE": "1"}
+LINUX_CLASSES = ("native/query/directory.py", 1)
 # Patch 0011, the same way: ``computer.list_apps(closed=name)`` on Linux and Windows (open_first.py). It also
 # gives the installed apps with a longer name, which open_or_why needs to tell "Calculator (Beta)" from "Calculator".
 CLOSED_APPS = ("native/query/closed_apps.py", 3)
+# Patch 0072: on Windows ``computer.app("place:downloads")`` opens a folder or a Settings page (open_first.PLACES).
+PLACES = ("native/query/closed_apps.py", 6)
 
 # Patch 0047: a Linux driver pastes several lines into a terminal only when the bridge says that the person saw exactly
 # that text and agreed. Its file in the engine package, and the lowest revision the bridge's word fits.
@@ -203,6 +208,18 @@ AGREED_PASTE = ("session/agreed_paste.py", 1)
 
 # Patch 0063: on Windows the bridge names the one chord that a call may press on the person's keyboard.
 REAL_KEYS = ("session/real_keys.py", 1)
+# Patch 0069, the next revision of that file: the bridge says in which calls the driver may press, on the person's
+# keyboard, the keys that a Windows app in front takes no other way.
+FRONT_KEYS = ("session/real_keys.py", 2)
+
+# Patch 0071 checks the final shortcut before dispatch.
+ASK_FIRST = ("session/ask_first.py", 1)
+# Patch 0072: the bridge says how long the reads of its first look may go on collecting on Windows.
+READ_WITHIN = ("session/read_within.py", 1)
+# Patch 0075: on Windows the driver's own program brings a window forward for the bridge too, without a key.
+BRING_FORWARD = ("native/bring_forward.py", 1)
+
+UNREAD_PARENT = "COMPUTER_USE_UNREAD_PARENT"
 
 # The driver's own switch for its library of saved app methods, which the bridge does not use. Always
 # off, whatever the environment the bridge starts in says.
@@ -220,6 +237,14 @@ def offers_element_baseline() -> bool:
     return _offers(*ELEMENT_BASELINE)
 
 
+def checks_linux_classes() -> bool:
+    # Planning must not start a subprocess on the session event loop.
+    python = driver_python()
+    if python is not None and python not in _answers:
+        return False
+    return _available(python, *LINUX_CLASSES)
+
+
 def offers_closed_apps() -> bool:
     """Whether the installed driver has patch 0011."""
     return _offers(*CLOSED_APPS)
@@ -230,13 +255,41 @@ def offers_agreed_paste() -> bool:
     return sys.platform.startswith("linux") and _offers(*AGREED_PASTE)
 
 
+def offers_places() -> bool:
+    """Whether the installed driver opens folders and Settings pages by a fixed name (patch 0072)."""
+    return sys.platform == "win32" and _offers(*PLACES)
+
+
 def offers_real_keys() -> bool:
     """Whether the installed driver has patch 0063, which only a Windows driver acts on."""
     return sys.platform == "win32" and _offers(*REAL_KEYS)
 
 
+def offers_front_keys() -> bool:
+    """Whether the installed driver has patch 0069, which only a Windows driver acts on."""
+    return sys.platform == "win32" and _offers(*FRONT_KEYS)
+
+
+def offers_read_within() -> bool:
+    """Whether the installed driver stops collecting in time (patch 0072), which only a Windows driver acts on."""
+    return sys.platform == "win32" and _offers(*READ_WITHIN)
+
+
+def offers_bring_forward() -> bool:
+    """Whether the installed driver brings a window forward for the bridge (patch 0075), on Windows only."""
+    return sys.platform == "win32" and _offers(*BRING_FORWARD)
+
+
+def offers_ask_first() -> bool:
+    """Whether the installed driver has patch 0071."""
+    return _offers(*ASK_FIRST)
+
+
 def _offers(marker: str, revision: int) -> bool:
-    python = driver_python()
+    return _available(driver_python(), marker, revision)
+
+
+def _available(python: str | None, marker: str, revision: int) -> bool:
     if python is not None and _highest(_asked(python)[f"computer_use/{marker}"]) < revision:
         return False
     try:
@@ -247,8 +300,14 @@ def _offers(marker: str, revision: int) -> bool:
     return any(_revision(folder / marker) >= revision for folder in folders)
 
 
+def shortcut_driver_ready() -> bool:
+    return _offers(FRONT_KEYS[0], 4)
+
+
 def require() -> None:
     """Raise AgentFailed, saying which patch and what to do, when the installed driver lacks one."""
     gone = missing()
+    if not gone and sys.platform == "win32" and not shortcut_driver_ready():
+        gone.append("0088-refuse-unsafe-windows-shortcuts.patch")
     if gone:
         raise AgentFailed(Message("failed.unpatched" if driver_python() is None else "failed.unpatchedElsewhere", names=", ".join(gone)))

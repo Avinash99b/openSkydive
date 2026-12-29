@@ -77,11 +77,12 @@ def needs_computer_use():
     pytest.importorskip("mcp")
 
 
-async def test_qwen_desktop_task_needs_only_dashscope(needs_computer_use, monkeypatch):
+@pytest.mark.parametrize("calls", [0, 50])  # more steps than the cloud agent has: a brain's own reads count too
+async def test_qwen_desktop_task_needs_only_dashscope(needs_computer_use, monkeypatch, calls):
     from openskydive_bridge import live_brain
     from .test_live_brain import ENV, FakeWire, act
 
-    wire = FakeWire([[act(1, "finish", answer="Ready")]])
+    wire = FakeWire([*([act(n, "apps")] for n in range(calls)), [act(99, "finish", answer="Ready")]])
     monkeypatch.setattr(live_brain, "QwenWire", lambda env: wire)
     agent = JiuwenAgent({**ENV, "OPENSKYDIVE_RUN_LOGS": "off", "OPENSKYDIVE_LOCATE": "off"})
     try:
@@ -1309,6 +1310,17 @@ async def test_retry_does_not_replay_the_valid_prefix_of_an_invalid_plan(needs_c
     await rail.after_model_call(None)
     assert (await tool.invoke({"app": "Calculator", "steps": [_press(10, "8")]})).success
     assert desktop.display == "78"
+
+
+async def test_a_plans_report_says_that_its_app_stayed_behind(needs_computer_use):
+    from openskydive_bridge.jiuwen_tools import RunPlanTool
+    from openskydive_bridge.plan_runner import PlanState
+    from .test_plan_runner import Calculator
+
+    said = ["It stayed behind.", "Of a step cut off before."]
+    tool = RunPlanTool(lambda: Calculator(), PlanState(), not_in_front=said.pop)
+    done = await tool.invoke({"app": "Calculator", "steps": [_press(9, "7")]})
+    assert done.success and done.data["content"].endswith("\n\nIt stayed behind.")
 
 
 async def test_a_click_that_changed_the_display_is_not_replayed_on_a_failed_check(needs_computer_use, monkeypatch):
